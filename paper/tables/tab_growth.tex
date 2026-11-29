@@ -1,0 +1,17 @@
+\begin{table}[htbp]
+\centering
+\caption{Closed-loop networks of the three estimated kernels (all data, grown to the end of the data, 5 seeds; mean, SD over seeds in parentheses) against the real network. Holdout gain in nats per choice. Measures as in \cref{sec:loop}; parents used = number of distinct parents with at least one first adoption.}
+\label{tab:growth}
+\footnotesize
+\begin{tabular}{lrrrrrrr}
+\toprule
+Kernel & Holdout gain & Top-10 share & Eff.\ parents & Gini & Tail & Turnover & Parents used \\
+\midrule
+Linear (power law) & 6.625 & 0.395 (0.049) & 509 & 0.833 & 2.07 & 0.50 & 12,685 \\
+Hinge (S-shaped) & 6.664 & 0.233 (0.055) & 761 & 0.860 & 1.75 & 0.49 & 13,200 \\
+Hinge + hub FE & 6.685 & 0.302 (0.007) & 550 & 0.848 & 1.65 & 0.39 & 16,476 \\
+\midrule
+Real network & -- & 0.219 & 837 & 0.854 & 1.65 & 0.48 & 15,425 \\
+\bottomrule
+\end{tabular}
+\end{table}

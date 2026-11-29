@@ -131,4 +131,6 @@ if __name__ == "__main__":
     fig_shares(outs)
     fig_popsplit(outs)
     fig_types(outs)
+    from paper_figures_kernel import all_figures
+    all_figures(save, outs)
     print("figures in", [str(o) for o in outs])

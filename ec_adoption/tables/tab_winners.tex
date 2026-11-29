@@ -1,0 +1,15 @@
+\begin{table}[htbp]
+\centering
+\caption{Who wins: closed-loop networks of the three kernels (5 seeds each, same event sequence). Overlap with real = share of the real top-10 parents that are in a simulated top 10; between worlds = mean pairwise overlap of the simulated top 10s; $U$ = mean over parents of the across-seed variance of the market share \citep{salganik2006experimental}, $\times 10^{7}$.}
+\label{tab:winners}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Kernel & Top-10 share & Overlap with real (\%) & Between worlds (\%) & $U$ \\
+\midrule
+Linear & 0.395 & 0 & 9 & 4.08 \\
+Hinge & 0.233 & 14 & 14 & 1.22 \\
+Hinge + hub FE & 0.302 & 70 & 75 & 0.10 \\
+\bottomrule
+\end{tabular}
+\end{table}

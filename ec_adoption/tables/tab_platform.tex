@@ -1,0 +1,16 @@
+\begin{table}[htbp]
+\centering
+\caption{Platform interventions in the closed loop (hinge kernel, all data, 5 seeds). Each variant is compared with the baseline of the same seed (baseline top-10 share 0.233); mean change with the standard deviation over seeds in parentheses. Retention: percentage-point change in the probability that an individual author publishes again, \cref{eq:retention}. Definitions of the interventions in \cref{def:interventions}.}
+\label{tab:platform}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Intervention & $\Delta$ top-10 share & $\Delta \log$ eff.\ parents & $\Delta$ retention (pp) & Top-10 share \\
+\midrule
+Match weights $\times 2$ & $-$0.040 (0.083) & +0.122 (0.27) & +0.550 (0.10) & 0.192 \\
+Cold-start boost & $-$0.039 (0.062) & +0.435 (0.26) & +0.015 (0.10) & 0.194 \\
+Demote the head & $-$0.070 (0.012) & +0.354 (0.05) & +0.017 (0.04) & 0.163 \\
+Cap displayed counts & $-$0.167 (0.050) & +1.076 (0.18) & +0.023 (0.04) & 0.066 \\
+\bottomrule
+\end{tabular}
+\end{table}

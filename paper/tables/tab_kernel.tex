@@ -1,0 +1,31 @@
+\begin{table}[htbp]
+\centering
+\caption{The popularity response estimated on all \nTrain{} training first adoptions. Linear: $f = \alpha\log d$, $g = \gamma \log(1+r)$ (a power-law kernel). Hinge: piecewise linear in $\log d$ (knots $d = 10, 100, 1000$) and $\log(1+r)$ (knots $r = 3, 10, 30, 100$). Hub FE: intercepts for the 500 hubs of \cref{def:hubs}. All other features as in the main specification. Elasticities by \cref{def:elasticity}.}
+\label{tab:kernel}
+\small
+\begin{tabular}{lrrr}
+\toprule
+& Linear & Hinge & Hinge + hub FE \\
+\midrule
+Parameters & 26 & 33 & 533 \\
+$\ell(\hat\theta) - \ell_{\mathrm{lin}}$ & 0 & 8,709 & 30,154 \\
+Holdout gain (nats per choice) & 6.625 & 6.664 & 6.685 \\
+\midrule
+\multicolumn{4}{l}{\emph{Degree slope} $\partial f/\partial \log d$} \\
+\quad $d<10$ & 0.34 & 0.85 & 0.62 \\
+\quad $10\le d<100$ & 0.34 & 0.35 & 0.01 \\
+\quad $100\le d<1000$ & 0.34 & 0.13 & $-$0.15 \\
+\quad $d\ge1000$ & 0.34 & 0.19 & 0.04 \\
+\multicolumn{4}{l}{\emph{Momentum slope} $\partial g/\partial \log(1+r)$} \\
+\quad $r<3$ & 0.60 & 1.17 & 0.89 \\
+\quad $3\le r<10$ & 0.60 & 0.47 & 0.27 \\
+\quad $10\le r<30$ & 0.60 & 0.78 & 0.60 \\
+\quad $30\le r<100$ & 0.60 & 0.62 & 0.49 \\
+\quad $r\ge100$ & 0.60 & 0.50 & 0.32 \\
+\midrule
+Elasticity at take-off, $e(d{<}10, r{<}3)$ & 0.95 & 2.02 & 1.52 \\
+Elasticity at the top, $e(d{\ge}1000, r{\ge}100)$ & 0.95 & 0.69 & 0.36 \\
+Shape index $\rho$ (\cref{def:scale}) & 1.00 & 0.40 & 0.35 \\
+\bottomrule
+\end{tabular}
+\end{table}

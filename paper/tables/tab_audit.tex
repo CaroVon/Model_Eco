@@ -1,0 +1,19 @@
+\begin{table}[htbp]
+\centering
+\caption{Candidate explanations of the closed-loop over-concentration, checked against the three criteria of \cref{def:admissible}: (C1) estimated from choices and stable across subsamples; (C2) does not lower the holdout gain; (C3) moves the closed-loop network toward the real one (linear model: top-10 0.395, real 0.219). Concentration shares: network-level Shapley values under the hinge kernel (\cref{app:netshapley}); likelihood shares 5.1\% and 2.9\%. Details in \cref{app:mechanisms}.}
+\label{tab:audit}
+\footnotesize
+\begin{tabular}{lcccl}
+\toprule
+Mechanism & C1 & C2 & C3 & Evidence \\
+\midrule
+Succession (a newer own version exists) & yes & yes & no & LR = 5,699; top-10 0.429 \\
+Organizational ecosystem & no & -- & -- & coefficient $-$0.013 alone, 0.015 with succession \\
+Drop momentum (refit) & yes & no & yes & $\Delta\ell = -$17,915; top-10 0.243 \\
+Persistent hub premium (hub FE) & yes & yes & partly & top-10 0.307, eff.\ parents 429 \\
+Demand match, self-supply & yes & yes & no & concentration shares 2.8\%, 3.0\% \\
+\midrule
+Shape of the popularity response & yes & yes & yes & $\Delta\ell = +$8,709; top-10 0.233 \\
+\bottomrule
+\end{tabular}
+\end{table}

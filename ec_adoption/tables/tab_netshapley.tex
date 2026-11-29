@@ -1,0 +1,17 @@
+\begin{table}[htbp]
+\centering
+\caption{Network-level Shapley values (\cref{def:netgame}) under the hinge kernel: each group's share of the concentration of the closed-loop network, next to its share of the log-likelihood gain. Each of the 32 subset models is re-estimated and grown to the end of the data (5 seeds); shares are computed seed by seed (all subsets share the random stream), mean with the standard deviation over seeds in parentheses. Concentration: $-\log$ effective parents and the top-10 share, each relative to uniform attachment (the empty subset).}
+\label{tab:netshapley}
+\footnotesize
+\begin{tabular}{lrrr}
+\toprule
+Group & Likelihood share (\%) & Concentration share, $-\log$ eff.\ parents (\%) & Concentration share, top-10 (\%) \\
+\midrule
+Popularity & 91.7 & 94.7 (2.6) & 89.8 (14.6) \\
+General quality & 0.0 & $-$0.6 (0.7) & $-$2.5 (5.8) \\
+Demand match & 5.1 & 2.8 (1.3) & 8.8 (5.8) \\
+Self-supply & 2.9 & 3.0 (0.9) & 3.7 (3.4) \\
+Habit & 0.3 & 0.1 (1.1) & 0.2 (6.3) \\
+\bottomrule
+\end{tabular}
+\end{table}
