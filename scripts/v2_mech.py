@@ -1027,6 +1027,33 @@ def part_phase():
                              **{m: mr[m] for m in ("top10", "eff_parents", "gini", "tail_alpha", "turnover")},
                              top10_lastq=lastq(L[0].real_parent.to_numpy(), t), overlap_real_top10=1.0))
     D = pd.DataFrame(rows).sort_values(["until", "kernel", "c"])
+    # trajectories (full horizon): cumulative top-10 share at each quarter end, per seed, and the real one
+    tr = []
+
+    def traj(par, t):
+        q = pd.to_datetime(t, unit="s").to_period("Q")
+        o = np.argsort(t, kind="stable")
+        par, q = par[o], q[o]
+        out = []
+        for qq in sorted(set(q)):
+            c = pd.Series(par[q <= qq]).value_counts()
+            out.append((str(qq), float(c.iloc[:10].sum() / c.sum()), float(np.exp(-(c / c.sum() * np.log(c / c.sum())).sum()))))
+        return out
+
+    for (net, until), L in sorted(G.items()):
+        if until != "full":
+            continue
+        _, k, cs = net.split("_")
+        t = ch.loc[L[0].choice_id].to_numpy()
+        for sd, l in enumerate(L):
+            tr += [dict(kernel=k, c=float(cs), seed=sd, quarter=a, top10=b, eff_parents=e)
+                   for a, b, e in traj(l.sim_parent.to_numpy(), t)]
+        if not any(x["kernel"] == "REAL" for x in tr):
+            tr += [dict(kernel="REAL", c=np.nan, seed=0, quarter=a, top10=b, eff_parents=e)
+                   for a, b, e in traj(L[0].real_parent.to_numpy(), t)]
+    if tr:
+        write(pd.DataFrame(tr), "v2m_phase_traj", "Phase diagram: cumulative top-10 share and effective parents at "
+              "each quarter end (full horizon, per seed)")
     write(D, "v2m_phase", "Phase diagram: closed-loop networks with the attachment kernel scaled by c",
           "PH_LIN / PH_HINGE = K_LIN / K_HINGE with has_deg, log_deg, lrec30 and the hinge terms multiplied by c; all "
           "other coefficients unchanged. kappa_lin = c x (b_log_deg + b_lrec30) of K_LIN (mean-field returns exponent; "
