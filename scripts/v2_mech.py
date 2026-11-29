@@ -35,6 +35,7 @@ import glob
 import os
 import pickle
 import sys
+from collections import defaultdict
 from itertools import combinations
 
 import numpy as np
@@ -979,9 +980,64 @@ def part_novice():
           "number of distinct parents per choice.")
 
 
+def part_phase():
+    """Phase diagram: networks grown with the K_LIN / K_HINGE attachment kernel scaled by c (v2_grow PH_* nets).
+    Per (kernel, c, horizon): concentration, turnover, last-quarter top-10 share (time direction), and across seeds
+    the unpredictability U and the between-world top-10 overlap -> v2m_phase."""
+    from v2_networks import metrics
+    ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t"]).set_index("choice_id").t
+    K = pickle.load(open(OUT / "kernel_fit.pkl", "rb"))
+    cl = dict(zip(K["K_LIN"]["feats"], K["K_LIN"]["coef"]))
+    kappa_lin = cl["log_deg"] + cl["lrec30"]
+    G = defaultdict(list)
+    for f in sorted(glob.glob(str(OUTD / "mech" / "PH_*__*__*.parquet"))):
+        net, until, seed = os.path.basename(f)[:-8].split("__")
+        G[(net, until)].append(pd.read_parquet(f))
+    rows, real_done = [], set()
+
+    def lastq(par, t):
+        q = pd.to_datetime(t, unit="s").to_period("Q")
+        m = q == q.max()
+        c = pd.Series(par[m]).value_counts()
+        return float(c.iloc[:10].sum() / c.sum())
+
+    for (net, until), L in sorted(G.items()):
+        _, k, cs = net.split("_")
+        t = ch.loc[L[0].choice_id].to_numpy()
+        M = [metrics(l.sim_parent.to_numpy(), t) for l in L]
+        counts = [l.sim_parent.value_counts() for l in L]
+        tops = [set(c.index[:10]) for c in counts]
+        S = pd.concat([c / c.sum() for c in counts], axis=1).fillna(0)
+        real_top = set(L[0].real_parent.value_counts().index[:10])
+        r = dict(kernel=k, c=float(cs), kappa_lin=kappa_lin * float(cs) if k == "LIN" else np.nan, until=until,
+                 seeds=len(L), n=len(L[0]))
+        for m in ("top10", "eff_parents", "gini", "tail_alpha", "turnover"):
+            v = np.array([x[m] for x in M])
+            r[m], r[m + "_sd"] = float(v.mean()), float(v.std(ddof=1)) if len(v) > 1 else np.nan
+        lq = [lastq(l.sim_parent.to_numpy(), t) for l in L]
+        r["top10_lastq"] = float(np.mean(lq))
+        r["U"] = float(S.var(axis=1, ddof=1).mean()) if len(L) > 1 else np.nan
+        r["overlap_between_worlds"] = float(np.mean([len(a & b) / 10 for a, b in combinations(tops, 2)])) if len(L) > 1 else np.nan
+        r["overlap_real_top10"] = float(np.mean([len(x & real_top) / 10 for x in tops]))
+        rows.append(r)
+        if until not in real_done:
+            real_done.add(until)
+            mr = metrics(L[0].real_parent.to_numpy(), t)
+            rows.append(dict(kernel="REAL", c=np.nan, kappa_lin=np.nan, until=until, seeds=1, n=len(L[0]),
+                             **{m: mr[m] for m in ("top10", "eff_parents", "gini", "tail_alpha", "turnover")},
+                             top10_lastq=lastq(L[0].real_parent.to_numpy(), t), overlap_real_top10=1.0))
+    D = pd.DataFrame(rows).sort_values(["until", "kernel", "c"])
+    write(D, "v2m_phase", "Phase diagram: closed-loop networks with the attachment kernel scaled by c",
+          "PH_LIN / PH_HINGE = K_LIN / K_HINGE with has_deg, log_deg, lrec30 and the hinge terms multiplied by c; all "
+          "other coefficients unchanged. kappa_lin = c x (b_log_deg + b_lrec30) of K_LIN (mean-field returns exponent; "
+          "critical at 1). top10_lastq = top-10 share within the last quarter of the horizon (time direction). U = mean "
+          "over parents of the across-seed variance of the market share.")
+    print(D.round(4).to_string(), flush=True)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice"])
+    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase"])
     ap.add_argument("--test", choices=["np", "bc", "rank", "conf", "type"])
     ap.add_argument("--fracs", type=float, nargs="*", default=[0.1, 0.25, 0.5])
     ap.add_argument("--seeds", type=int, nargs="*", default=[0, 1])
@@ -993,6 +1049,8 @@ if __name__ == "__main__":
         part_rerun(G)
         part_levels(G)
         part_corr()
+    if a.part == "phase":
+        part_phase()
     if a.part == "s5":
         part_s5()
     if a.part == "succ_full":

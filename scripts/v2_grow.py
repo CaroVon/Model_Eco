@@ -61,6 +61,11 @@ PF_SHIFT = 0.5
 # H5_<bits>: network-level Shapley under the hinge kernel (five-group subset fits with hinge popularity terms,
 # v2_mech.py --part h5_fits -> h5_fit.pkl)
 H5_NETS = ["H5_" + format(i, "05b") for i in range(32)]
+# PH_<LIN|HINGE>_<c>: phase diagram - the attachment kernel of K_LIN / K_HINGE (has_deg, log_deg, lrec30 and the
+# hinge terms) scaled by c; the linear kernel's mean-field returns exponent is kappa = c x 0.949 (critical at c ~ 1.05)
+PH_SCALES = ["0.70", "0.85", "0.95", "1.00", "1.05", "1.10", "1.20", "1.35", "1.50"]
+PH_NETS = [f"PH_{k}_{c}" for k in ("LIN", "HINGE") for c in PH_SCALES]
+PH_KERNEL = ["has_deg", "log_deg", "lrec30"]
 # K_*: main kernel specifications on the full data (v2_mech.py --part kernel_full -> kernel_fit.pkl):
 # log-linear popularity terms, hinge (piecewise-linear in log d and log(1 + r)), hinge + hub FE
 # NP_*: sieve check of the kernel shape, five-group model with linear / coarse steps / fine steps / hinge popularity
@@ -301,6 +306,15 @@ class Grow:
                 if net == "PF_MATCH2":
                     w = w.copy()
                     w[im] *= 2
+        elif net in PH_NETS:
+            _, k, cs = net.split("_")
+            R = self.kernel_fit["K_" + k]
+            c = dict(zip(R["feats"], R["coef"]))
+            w = np.array([c.get(f, 0.0) for f in self.feats])
+            ik = [i for i, f in enumerate(self.feats) if f in PH_KERNEL]
+            w[ik] *= float(cs)
+            if k == "HINGE":
+                self.basis = (self.BASES["hinge"], float(cs) * np.array([c.get(x, 0.0) for x in self.HINGE]))
         elif net in NP_MODELS:
             nm = NP_MODELS[net]
             R = self.np_fit[("np", nm, 0.5, 0)]
@@ -645,7 +659,7 @@ def check(months):
 
 def simulate(net, seed, save_rows, until=None):
     g = Grow()
-    od = MECHD if (until or net.startswith(("S5_", "H5_"))) else OUTD
+    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_"))) else OUTD
     od.mkdir(parents=True, exist_ok=True)
     log(f"=== {net} seed {seed} until {until or 'end'}")
     res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until)
@@ -719,7 +733,8 @@ def recovery():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", nargs="*")
-    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS)
+    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS + PH_NETS)
+    ap.add_argument("--ph-task", type=int, help="array id -> PH net id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--h5-task", type=int, help="array id -> H5 subset id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--until", help="stop after this month (YYYY-MM); output in grow/mech/")
     ap.add_argument("--s5-task", type=int, help="array id -> S5 subset id // n, seed id % n (n = --s5-nseeds)")
@@ -740,6 +755,8 @@ if __name__ == "__main__":
     else:
         if a.task is not None:
             a.net, a.seed = NETS[a.task // a.nseeds], a.task % a.nseeds
+        if a.ph_task is not None:
+            a.net, a.seed = PH_NETS[a.ph_task // a.s5_nseeds], a.ph_task % a.s5_nseeds
         if a.h5_task is not None:
             a.net, a.seed = H5_NETS[a.h5_task // a.s5_nseeds], a.h5_task % a.s5_nseeds
         if a.s5_task is not None:
