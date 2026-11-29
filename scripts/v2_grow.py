@@ -49,7 +49,18 @@ SPEC = "v2_pps"
 DAY = 86400
 S_PPS = 300
 NETS = ["SF", "QF", "EST", "SF_FE", "EST_FE", "SF_NOMOM", "SF_CUM", "SUCC_FULL", "SUCC_POP", "SAT_BASE", "SAT_SPL",
-        "NP_LIN", "NP_STEPC", "NP_STEPF", "NP_HINGE", "K_LIN", "K_HINGE", "K_HINGE_FE"]
+        "NP_LIN", "NP_STEPC", "NP_STEPF", "NP_HINGE", "K_LIN", "K_HINGE", "K_HINGE_FE",
+        "PF_BASE", "PF_MATCH2", "PF_BOOST", "PF_DEMOTE", "PF_CAP"]
+# PF_*: platform interventions in the closed loop, on the K_HINGE model: MATCH2 = match coefficients x 2; BOOST =
+# +0.5 utility for candidates with fewer than 10 adoptions and younger than 90 days (cold-start exposure); DEMOTE =
+# -0.5 for candidates with 1,000 or more adoptions; CAP = displayed counts capped at d = 100 and r = 30 (log_deg and
+# lrec30 clipped before the popularity terms). Every PF run records the chosen parent's match index under the base
+# coefficients (chosen_match) for the retention conversion.
+PF_NETS = ["PF_BASE", "PF_MATCH2", "PF_BOOST", "PF_DEMOTE", "PF_CAP"]
+PF_SHIFT = 0.5
+# H5_<bits>: network-level Shapley under the hinge kernel (five-group subset fits with hinge popularity terms,
+# v2_mech.py --part h5_fits -> h5_fit.pkl)
+H5_NETS = ["H5_" + format(i, "05b") for i in range(32)]
 # K_*: main kernel specifications on the full data (v2_mech.py --part kernel_full -> kernel_fit.pkl):
 # log-linear popularity terms, hinge (piecewise-linear in log d and log(1 + r)), hinge + hub FE
 # NP_*: sieve check of the kernel shape, five-group model with linear / coarse steps / fine steps / hinge popularity
@@ -230,6 +241,10 @@ class Grow:
         npf = CDIR / "v2_mech" / "shape_fit_np.pkl"
         self.np_fit = pickle.load(open(npf, "rb")) if npf.exists() else None
         self.basis = None  # (basis function, weights) for the NP_* and K_* nets
+        hf = CDIR / "v2_mech" / "h5_fit.pkl"
+        self.h5 = pickle.load(open(hf, "rb")) if hf.exists() else None
+        self.pf = None  # platform intervention name (PF nets)
+        self.wm = None  # base match weights over self.feats (PF nets): chosen_match
         kf = CDIR / "v2_mech" / "kernel_fit.pkl"
         self.kernel_fit = pickle.load(open(kf, "rb")) if kf.exists() else None
         self.hinge, self.HINGE = hinge, HINGE
@@ -263,14 +278,29 @@ class Grow:
         elif net == "EST_FE":
             w = self.bfe[:F].copy()
             fe = np.r_[0.0, self.bfe[F:]]
-        elif net in ("K_LIN", "K_HINGE", "K_HINGE_FE"):
-            R = self.kernel_fit[net]
+        elif net.startswith("H5_"):
+            S = [g for g, bit in zip(P5_ORDER, net[3:]) if bit == "1"]
+            gr, fh = self.h5["groups"], self.h5["feats"]
+            cols = [f for f in fh if any(f in gr[g] for g in S)]
+            c = dict(zip(cols, self.h5["fits"][frozenset(S)]["coef"]))
+            w = np.array([c.get(f, 0.0) for f in self.feats])
+            self.basis = (self.BASES["hinge"], np.array([c.get(x, 0.0) for x in self.HINGE]))
+        elif net in ("K_LIN", "K_HINGE", "K_HINGE_FE") or net in PF_NETS:
+            R = self.kernel_fit["K_HINGE" if net in PF_NETS else net]
             c = dict(zip(R["feats"], R["coef"]))
             w = np.array([c.get(f, 0.0) for f in self.feats])
             fe = np.asarray(R["fe"], np.float64)
             if net != "K_LIN":
                 fn = self.BASES["hinge"]
                 self.basis = (fn, np.array([c.get(x, 0.0) for x in self.HINGE]))
+            if net in PF_NETS:
+                self.pf = net
+                im = [i for i, f in enumerate(self.feats) if f in GROUPS["match"]]
+                self.wm = np.zeros(len(self.feats))
+                self.wm[im] = w[im]
+                if net == "PF_MATCH2":
+                    w = w.copy()
+                    w[im] *= 2
         elif net in NP_MODELS:
             nm = NP_MODELS[net]
             R = self.np_fit[("np", nm, 0.5, 0)]
@@ -536,7 +566,20 @@ class Grow:
                         for k in ks2:
                             self.sim_par[k] = int(self.ch.parent.at[k])
                     else:
+                        imatch = Xf @ self.wm if self.wm is not None else np.full(len(Xf), np.nan)
+                        if self.pf == "PF_CAP":
+                            Xf = Xf.copy()
+                            ild, ilr = self.feats.index("log_deg"), self.feats.index("lrec30")
+                            Xf[:, ild] = np.minimum(Xf[:, ild], np.log(100))
+                            Xf[:, ilr] = np.minimum(Xf[:, ilr], np.log1p(30))
                         v = Xf @ w + fe_u[fe] - np.concatenate(lq2)
+                        if self.pf in ("PF_BOOST", "PF_DEMOTE"):
+                            dd = np.where(Xf[:, self.feats.index("has_deg")] > 0, np.exp(Xf[:, self.feats.index("log_deg")]), 0)
+                            if self.pf == "PF_BOOST":
+                                age = np.expm1(Xf[:, self.feats.index("log_age")])
+                                v = v + PF_SHIFT * ((dd < 10) & (age < 90))
+                            else:
+                                v = v - PF_SHIFT * (dd >= 1000)
                         if self.basis is not None:
                             B, _ = self.basis[0](Xf[:, self.feats.index("log_deg")], Xf[:, self.feats.index("lrec30")])
                             v = v + B @ self.basis[1]
@@ -551,7 +594,7 @@ class Grow:
                             p = np.exp(vv - vv.max())
                             j = int(rng.choice(len(J), p=p / p.sum()))
                             self.sim_par[k] = int(J[j])
-                            out.append((k, int(J[j]), int(self.ch.parent.at[k]), len(J)))
+                            out.append((k, int(J[j]), int(self.ch.parent.at[k]), len(J), float(imatch[s + j])))
                             if save_rows:
                                 saved.append(pd.DataFrame(
                                     {"choice_id": np.full(len(J), k, np.int32), "cand_id": J.astype(np.int32),
@@ -580,7 +623,7 @@ class Grow:
         if check_months is not None:
             return checks
         rows = pd.concat(saved, ignore_index=True) if saved else None
-        return pd.DataFrame(out, columns=["choice_id", "sim_parent", "real_parent", "n_cands"]), rows
+        return pd.DataFrame(out, columns=["choice_id", "sim_parent", "real_parent", "n_cands", "chosen_match"]), rows
 
 
 def check(months):
@@ -602,7 +645,7 @@ def check(months):
 
 def simulate(net, seed, save_rows, until=None):
     g = Grow()
-    od = MECHD if (until or net.startswith("S5_")) else OUTD
+    od = MECHD if (until or net.startswith(("S5_", "H5_"))) else OUTD
     od.mkdir(parents=True, exist_ok=True)
     log(f"=== {net} seed {seed} until {until or 'end'}")
     res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until)
@@ -676,7 +719,8 @@ def recovery():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", nargs="*")
-    ap.add_argument("--net", choices=NETS + S5_NETS)
+    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS)
+    ap.add_argument("--h5-task", type=int, help="array id -> H5 subset id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--until", help="stop after this month (YYYY-MM); output in grow/mech/")
     ap.add_argument("--s5-task", type=int, help="array id -> S5 subset id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--s5-nseeds", type=int, default=2)
@@ -696,6 +740,8 @@ if __name__ == "__main__":
     else:
         if a.task is not None:
             a.net, a.seed = NETS[a.task // a.nseeds], a.task % a.nseeds
+        if a.h5_task is not None:
+            a.net, a.seed = H5_NETS[a.h5_task // a.s5_nseeds], a.h5_task % a.s5_nseeds
         if a.s5_task is not None:
             a.net, a.seed = S5_NETS[a.s5_task // a.s5_nseeds], a.s5_task % a.s5_nseeds
         simulate(a.net, a.seed, a.save_rows or (a.seed == 0 and a.net in ("SF", "QF", "EST") and not a.until), a.until)

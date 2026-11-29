@@ -307,13 +307,14 @@ def shapley_from_values(v, n=5):
     return phi
 
 
-def part_s5():
+def part_s5(prefix="S5"):
+    """prefix S5 = linear kernel subset fits (P5); H5 = hinge kernel subset fits (h5_fit.pkl)."""
     from v2_networks import metrics
     nodes = pd.read_parquet(paths.PROCESSED / "nodes" / "nodes.parquet", columns=["root", "author"])
     org = pd.factorize(nodes.author)[0][nodes.root.to_numpy()]
     ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t"]).set_index("choice_id").t
     rec = []
-    for f in sorted(glob.glob(str(OUTD / "mech" / "S5_*__*__*.parquet"))):
+    for f in sorted(glob.glob(str(OUTD / "mech" / f"{prefix}_*__*__*.parquet"))):
         net, until, seed = os.path.basename(f)[:-8].split("__")
         r = pd.read_parquet(f)
         t = ch.loc[r.choice_id].to_numpy()
@@ -324,7 +325,7 @@ def part_s5():
                         eff=m["eff_parents"], conc=-np.log(m["eff_parents"]), gini=m["gini"], turnover=m["turnover"],
                         org_top10=mo["top10"], org_turnover=mo["turnover"],
                         overlap_real_top10=len(set(r.sim_parent.value_counts().index[:10]) & real_top) / 10))
-        if net == "S5_00000" and seed == "0":
+        if net == f"{prefix}_00000" and seed == "0":
             mr = metrics(r.real_parent.to_numpy(), t)
             mro = metrics(org[r.real_parent.to_numpy()], t)
             rec.append(dict(net="REAL", bits="REAL", until=until, seed=0, n=len(r), top10=mr["top10"],
@@ -332,11 +333,17 @@ def part_s5():
                             turnover=mr["turnover"], org_top10=mro["top10"], org_turnover=mro["turnover"],
                             overlap_real_top10=1.0))
     N = pd.DataFrame(rec)
-    write(N.sort_values(["until", "bits", "seed"]), "v2m_s5_nets", "Phase 1: networks grown by the subset models "
+    write(N.sort_values(["until", "bits", "seed"]), f"v2m_{prefix.lower()}_nets", "Phase 1: networks grown by the subset models "
           "(five-group model re-estimated on each subset of the groups)")
-    L = pd.read_csv(T / "v2s_P5_shapley.csv")
-    L = L[(L.variant == "no FE") & (L.partition == "groups") & (L.measure == "in-sample")]
     lab = {"pop": "popularity", "qual": "general quality", "match": "demand match", "self": "self-supply", "habit": "habit"}
+    if prefix == "S5":
+        L = pd.read_csv(T / "v2s_P5_shapley.csv")
+        L = L[(L.variant == "no FE") & (L.partition == "groups") & (L.measure == "in-sample")]
+    else:
+        from hfpa.v2data import shares
+        Hf = pickle.load(open(OUT / "h5_fit.pkl", "rb"))
+        sh, _ = shares(Hf["fits"], list(Hf["groups"]))
+        L = pd.DataFrame([dict(group=lab[g], share=v["share"]) for g, v in sh.items()])
     out = []
     for until, G in N[N.net != "REAL"].groupby("until"):
         M = G.groupby("bits")[["conc", "top10", "org_top10", "overlap_real_top10"]].mean()
@@ -351,7 +358,7 @@ def part_s5():
                 out.append(dict(until=until, metric=metric, group=lab[g], value=x, share=x / tot if tot else np.nan,
                                 total=tot, likelihood_share=float(L.set_index("group").share.get(lab[g], np.nan)),
                                 seeds=int(G.seed.nunique())))
-    write(pd.DataFrame(out), "v2m_s5_shapley", "Phase 1: network-level Shapley - each group's contribution to the "
+    write(pd.DataFrame(out), f"v2m_{prefix.lower()}_shapley", "Phase 1: network-level Shapley - each group's contribution to the "
           "concentration of the grown network, next to its likelihood share",
           "conc = -log(effective number of parents); value of a subset = metric of its network minus that of the "
           "uniform network (empty subset). Shares can be negative (a dispersing group). Mean over seeds.")
@@ -883,9 +890,98 @@ def part_mechnets():
           "v2_networks.metrics; org = author of the lineage root.")
 
 
+# ---------------------------------------------------------------- round 3: hinge-kernel Shapley, platform, novices
+def part_h5_fits():
+    """Five-group subset fits with the hinge popularity terms in the popularity group (32 fits, full data) for the
+    network-level Shapley under the hinge kernel (v2_grow.py H5_*) -> v2_mech/h5_fit.pkl."""
+    from hfpa.features.groups import GROUPS5
+    from hfpa.models.clogit import to_buckets
+    from hfpa.v2data import drop_constant, shapley_fits
+    rows, ch = load_rows(SPEC, "planA")
+    H = hinge(rows.log_deg.to_numpy(), rows.lrec30.to_numpy())
+    for i, c in enumerate(HINGE):
+        rows[c] = H[:, i].astype(np.float32)
+    tr, ho = split(rows, ch)
+    del rows
+    groups = {g: list(v) + (HINGE if g == "pop" else []) for g, v in GROUPS5.items()}
+    feats = drop_constant(tr, sum(groups.values(), []))
+    groups = {g: [f for f in v if f in feats] for g, v in groups.items()}
+    D, Dh = to_buckets(tr, feats), to_buckets(ho, feats)
+    fits = shapley_fits(D, feats, groups=groups, Dh=Dh, log=print)
+    pickle.dump(dict(feats=feats, groups=groups, fits=fits), open(OUT / "h5_fit.pkl", "wb"))
+
+
+def part_platform_closed():
+    """Platform interventions in the closed loop (v2_grow.py PF_*): concentration, chosen match index and the implied
+    retention change (individual authors' author-FE retention coefficient 0.2209 and mean stay rate 0.2825, as in the
+    replay counterfactual) -> v2m_platform_closed."""
+    from v2_networks import metrics
+    ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t"]).set_index("choice_id").t
+    beta_ret, pbar = 0.2209, 0.2825
+    rec = []
+    for f in sorted(glob.glob(str(OUTD / "PF_*_[0-9].parquet"))):
+        net, seed = os.path.basename(f)[:-8].rsplit("_", 1)
+        r = pd.read_parquet(f)
+        m = metrics(r.sim_parent.to_numpy(), ch.loc[r.choice_id].to_numpy())
+        rec.append(dict(variant=net, seed=int(seed), chosen_match=float(r.chosen_match.mean()), **m))
+    D = pd.DataFrame(rec)
+    base = D[D.variant == "PF_BASE"].set_index("seed")
+    D["d_top10"] = D.top10 - D.seed.map(base.top10)
+    D["d_log_eff"] = np.log(D.eff_parents) - np.log(D.seed.map(base.eff_parents))
+    D["d_retention_pp"] = 100 * beta_ret * (D.chosen_match - D.seed.map(base.chosen_match)) * pbar * (1 - pbar)
+    S = D.groupby("variant").agg(top10=("top10", "mean"), top10_sd=("top10", "std"), eff=("eff_parents", "mean"),
+                                 gini=("gini", "mean"), n_parents=("n_parents", "mean"), d_top10=("d_top10", "mean"),
+                                 d_top10_sd=("d_top10", "std"), d_log_eff=("d_log_eff", "mean"),
+                                 d_log_eff_sd=("d_log_eff", "std"), d_retention_pp=("d_retention_pp", "mean"),
+                                 d_retention_sd=("d_retention_pp", "std"), seeds=("seed", "size")).reset_index()
+    write(S, "v2m_platform_closed", "Platform interventions in the closed loop (hinge kernel, full data, 5 seeds)",
+          "MATCH2 = match weights x 2; BOOST = +0.5 utility for candidates with < 10 adoptions and < 90 days old; DEMOTE "
+          "= -0.5 for candidates with >= 1,000 adoptions; CAP = displayed counts capped at d = 100, r = 30. Differences "
+          "are against PF_BASE with the same seed (same random stream, different paths). Retention change = 100 x "
+          "0.2209 x (chosen match index - base) x p(1 - p), p = 0.2825.")
+
+
+def part_novice():
+    """Composition prediction: cells of modality x quarter (and modality x month), first adoptions; concentration of
+    the chosen parents within the cell (unbiased HHI, top-1 share, distinct parents per choice) on the share of
+    novice individual authors, controlling for log cell size, modality and period fixed effects; cells with >= 30
+    choices, weighted by size, HC1 SE -> v2m_novice."""
+    import statsmodels.formula.api as smf
+    from v2_samples import author_types
+    ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t", "parent", "author", "modality",
+                                                              "pair_first"])
+    rows, _ = load_rows(SPEC, "planA", cols=["log_deg"])
+    ids = np.unique(rows.choice_id)
+    del rows
+    CH = ch.set_index("choice_id").loc[ids].reset_index()
+    CH["novice"] = (CH.author.map(author_types()) == "indiv_light").astype(float)
+    out = []
+    for per, fmt in (("quarter", "Q"), ("month", "M")):
+        CH["per"] = pd.to_datetime(CH.t, unit="s").dt.to_period(fmt).astype(str)
+        g = CH.groupby(["modality", "per"])
+        cnt = CH.groupby(["modality", "per", "parent"]).size().rename("c").reset_index()
+        hhi = cnt.groupby(["modality", "per"]).apply(lambda x: (x.c * (x.c - 1)).sum() / max(x.c.sum() * (x.c.sum() - 1), 1))
+        top1 = cnt.groupby(["modality", "per"]).c.max() / cnt.groupby(["modality", "per"]).c.sum()
+        cell = pd.DataFrame({"n": g.size(), "novice_share": g.novice.mean(), "hhi": hhi, "top1": top1,
+                             "distinct_per_choice": cnt.groupby(["modality", "per"]).size() / g.size()}).reset_index()
+        cell = cell[cell.n >= 30]
+        cell["log_n"] = np.log(cell.n)
+        for y in ("hhi", "top1", "distinct_per_choice"):
+            res = smf.wls(f"{y} ~ novice_share + log_n + C(modality) + C(per)", data=cell, weights=cell.n).fit(cov_type="HC1")
+            out.append(dict(period=per, outcome=y, cells=len(cell), coef_novice=res.params["novice_share"],
+                            se=res.bse["novice_share"], p=res.pvalues["novice_share"], mean_y=float(np.average(cell[y], weights=cell.n)),
+                            sd_novice=float(cell.novice_share.std())))
+            print(out[-1], flush=True)
+    write(pd.DataFrame(out), "v2m_novice", "Composition prediction: concentration within modality x period cells and "
+          "the share of novice individual authors (first adoptions)",
+          "WLS by cell size, modality and period FE, log cell size, HC1 SE; cells with >= 30 first adoptions. hhi = "
+          "unbiased Herfindahl of the chosen parents; top1 = share of the most chosen parent; distinct_per_choice = "
+          "number of distinct parents per choice.")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets"])
+    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice"])
     ap.add_argument("--test", choices=["np", "bc", "rank", "conf", "type"])
     ap.add_argument("--fracs", type=float, nargs="*", default=[0.1, 0.25, 0.5])
     ap.add_argument("--seeds", type=int, nargs="*", default=[0, 1])
@@ -907,6 +1003,14 @@ if __name__ == "__main__":
         part_sat(a.fracs, a.seeds)
     if a.part == "xi":
         part_xi(a.fracs, a.seeds)
+    if a.part == "h5_fits":
+        part_h5_fits()
+    if a.part == "h5":
+        part_s5("H5")
+    if a.part == "platform_closed":
+        part_platform_closed()
+    if a.part == "novice":
+        part_novice()
     if a.part == "mechnets":
         part_mechnets()
     if a.part == "kernel_full":
