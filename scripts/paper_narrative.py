@@ -212,13 +212,17 @@ def narrative(macro, put):
     B = rd("v2m_shape_bc")
     B["var"] = B.model.str.split().str[0]
     B["lam"] = B.model.str.split("=").str[1].astype(float)
+    BF = rd("v2m_shape_bc_full")  # all training first adoptions
+    BF["var"] = BF.model.str.split().str[0]
+    BF["lam"] = BF.model.str.split("=").str[1].astype(float)
     for v, nm in [("deg", "Deg"), ("rec", "Rec")]:
-        g = B[(B["var"] == v) & (B.frac == 0.5)].groupby("lam")[["ll", "hold_gain"]].mean()
+        g = BF[BF["var"] == v].groupby("lam")[["ll", "hold_gain"]].mean()
         macro(f"lam{nm}", f"{g.ll.idxmax():.1f}".replace("-", "$-$"))
         macro(f"lam{nm}Hold", f"{g.hold_gain.idxmax():.1f}".replace("-", "$-$"))
         macro(f"bcLR{nm}", cnt(g.ll.max() - g.ll.loc[0.0]))
         # same optimum at all three subsample sizes?
         opt = [B[(B["var"] == v) & (B.frac == f)].groupby("lam").ll.mean().idxmax() for f in (0.1, 0.25, 0.5)]
+        opt.append(g.ll.idxmax())
         macro(f"bcStable{nm}", "the same" if len(set(opt)) == 1 else "similar")
     R = rd("v2m_shape_rank")
     r50 = R[R.frac == 0.5].groupby("model").mean(numeric_only=True)
@@ -473,3 +477,15 @@ def growth_table(macro, put):
         x = F[F.kernel == k] if k == "REAL" else F[(F.kernel == k) & (F.c == 1.0)]
         macro(f"flow{nm}", f"{x.top10_lastq.iloc[0]:.3f}")
         macro(f"stock{nm}", f"{x.top10.iloc[0]:.3f}")
+
+
+def flowstock(macro, put):
+    """Section 7.2: flow share of the stock top 10 minus its stock share, per quarter (Lemma drift), 2024Q1 on."""
+    t = pd.read_csv(T / "v2m_phase_traj.csv")
+    x = t[t.c.isna() | (t.c == 1.0)].groupby(["kernel", "quarter"])[["stock_top10_start", "flow_share_stock_top10"]].mean()
+    gap = (x.flow_share_stock_top10 - x.stock_top10_start).unstack("kernel")
+    late = gap.loc[[q for q in gap.index if q >= "2024Q1"]]
+    for k, nm in [("REAL", "Real"), ("HINGE", "Hinge"), ("LIN", "Lin")]:
+        macro(f"gap{nm}", f"{late[k].mean():+.3f}".replace("-", "$-$"))
+        macro(f"gapNeg{nm}", str(int((late[k] < 0).sum())))
+    macro("gapQuarters", str(len(late)))

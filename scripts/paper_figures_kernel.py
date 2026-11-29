@@ -81,7 +81,7 @@ def fig_kernel(save, outs):
     save(fig, "fig_kernel", outs)
 
 
-def fig_boxcox(save, outs, table="v2m_shape_bc", frac=0.5):
+def fig_boxcox(save, outs, table="v2m_shape_bc_full", frac=1.0):
     B = pd.read_csv(T / f"{table}.csv")
     B["var"] = B.model.str.split().str[0]
     B["lam"] = B.model.str.split("=").str[1].astype(float)
@@ -92,7 +92,7 @@ def fig_boxcox(save, outs, table="v2m_shape_bc", frac=0.5):
         y = (g.ll - g.ll.max()) / g.n * 1000
         ax.plot(g.index, y, "o-", color=HIN, lw=1.8, ms=3.5)
         ax.axvline(0, color=INK, lw=0.9, ls="--")
-        ax.text(0.02, y.min() * 0.92, "power law\n($\\lambda = 0$)", fontsize=7, color=INK)
+        ax.text(0.04, y.min() * 0.18, "power law\n($\\lambda = 0$)", fontsize=7, color=INK, va="top")
         ax.set_xlabel("Curvature $\\lambda$"); ax.set_title(ttl, loc="left"); ax.grid(axis="y")
     axes[0].set_ylabel("Log-likelihood $-$ maximum\nper 1,000 choices")
     save(fig, "fig_boxcox", outs)
@@ -153,6 +153,25 @@ def fig_phase_sum(save, outs):
     save(fig, "fig_phase_sum", outs)
 
 
+def fig_flowstock(save, outs):
+    t = pd.read_csv(T / "v2m_phase_traj.csv")
+    x = t[t.c.isna() | (t.c == 1.0)].groupby(["kernel", "quarter"])[["stock_top10_start", "flow_share_stock_top10"]].mean()
+    gap = (x.flow_share_stock_top10 - x.stock_top10_start).unstack("kernel")
+    gap = gap.loc[[q for q in gap.index if q >= "2023Q1"]]
+    q = list(gap.index)
+    fig, ax = plt.subplots(figsize=(W, 2.0))
+    xx = np.arange(len(q))
+    for k, col, lab, ls in [("LIN", LIN, "Linear kernel, closed loop", "-"), ("HINGE", HIN, "Hinge kernel, closed loop", "-"),
+                            ("REAL", INK, "Real network", "--")]:
+        ax.plot(xx, gap[k], ls, color=col, lw=1.8, marker="o", ms=3, label=lab)
+    ax.axhline(0, color=MUTED, lw=0.7)
+    quarters_axis(ax, q)
+    ax.set_ylabel("Flow share $-$ stock share\nof the top 10")
+    ax.grid(axis="y")
+    ax.legend(frameon=False, ncol=3, loc="upper center", bbox_to_anchor=(0.5, 1.22))
+    save(fig, "fig_flowstock", outs)
+
+
 def all_figures(save, outs):
-    for f in (fig_puzzle, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum):
+    for f in (fig_puzzle, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock):
         f(save, outs)

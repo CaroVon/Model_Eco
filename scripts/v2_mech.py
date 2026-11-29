@@ -721,9 +721,10 @@ def part_shape(test, fracs, seeds):
                 out.append(rec)
                 print({k: (round(v, 4) if isinstance(v, float) else v) for k, v in rec.items()
                        if not k.startswith("se_")}, flush=True)
-    pickle.dump(save, open(OUT / f"shape_fit_{test}.pkl", "wb"))  # one file per test (jobs run in parallel)
-    write(pd.DataFrame(out), f"v2m_shape_{test}", f"Shape of the popularity response, test '{test}' (author "
-          "subsamples)", "slope_i = utility slope of the hinge model in segment i (log_deg knots d = 10, 100, 1000; "
+    sfx = "_full" if all(f >= 1 for f in fracs) else ""  # full-sample runs keep the subsample tables intact
+    pickle.dump(save, open(OUT / f"shape_fit_{test}{sfx}.pkl", "wb"))  # one file per test (jobs run in parallel)
+    write(pd.DataFrame(out), f"v2m_shape_{test}{sfx}", f"Shape of the popularity response, test '{test}' ("
+          + ("all training first adoptions" if sfx else "author subsamples") + ")", "slope_i = utility slope of the hinge model in segment i (log_deg knots d = 10, 100, 1000; "
           "lrec30 knots 3, 10, 30, 100). Step models: b_d_bin_<lo> / b_r_bin_<lo> = utility of the degree / recent bin "
           "relative to d = 1 / r = 0. LR_vs_first = against the first model of the test on the same subsample.")
 
@@ -1037,7 +1038,15 @@ def part_phase():
         out = []
         for qq in sorted(set(q)):
             c = pd.Series(par[q <= qq]).value_counts()
-            out.append((str(qq), float(c.iloc[:10].sum() / c.sum()), float(np.exp(-(c / c.sum() * np.log(c / c.sum())).sum()))))
+            prev = pd.Series(par[q < qq]).value_counts()  # stock before the quarter
+            flow = par[q == qq]
+            if len(prev) >= 10:
+                H = set(prev.index[:10])
+                st, fl = float(prev.iloc[:10].sum() / prev.sum()), float(np.isin(flow, list(H)).mean())
+            else:
+                st = fl = np.nan
+            out.append((str(qq), float(c.iloc[:10].sum() / c.sum()), float(np.exp(-(c / c.sum() * np.log(c / c.sum())).sum())),
+                        st, fl))
         return out
 
     for (net, until), L in sorted(G.items()):
@@ -1046,14 +1055,15 @@ def part_phase():
         _, k, cs = net.split("_")
         t = ch.loc[L[0].choice_id].to_numpy()
         for sd, l in enumerate(L):
-            tr += [dict(kernel=k, c=float(cs), seed=sd, quarter=a, top10=b, eff_parents=e)
-                   for a, b, e in traj(l.sim_parent.to_numpy(), t)]
+            tr += [dict(kernel=k, c=float(cs), seed=sd, quarter=a, top10=b, eff_parents=e, stock_top10_start=st,
+                        flow_share_stock_top10=fl) for a, b, e, st, fl in traj(l.sim_parent.to_numpy(), t)]
         if not any(x["kernel"] == "REAL" for x in tr):
-            tr += [dict(kernel="REAL", c=np.nan, seed=0, quarter=a, top10=b, eff_parents=e)
-                   for a, b, e in traj(L[0].real_parent.to_numpy(), t)]
+            tr += [dict(kernel="REAL", c=np.nan, seed=0, quarter=a, top10=b, eff_parents=e, stock_top10_start=st,
+                        flow_share_stock_top10=fl) for a, b, e, st, fl in traj(L[0].real_parent.to_numpy(), t)]
     if tr:
         write(pd.DataFrame(tr), "v2m_phase_traj", "Phase diagram: cumulative top-10 share and effective parents at "
-              "each quarter end (full horizon, per seed)")
+              "each quarter end (full horizon, per seed); stock_top10_start = share of the 10 most adopted parents "
+              "before the quarter, flow_share_stock_top10 = their share of the quarter's first adoptions (Lemma drift)")
     write(D, "v2m_phase", "Phase diagram: closed-loop networks with the attachment kernel scaled by c",
           "PH_LIN / PH_HINGE = K_LIN / K_HINGE with has_deg, log_deg, lrec30 and the hinge terms multiplied by c; all "
           "other coefficients unchanged. kappa_lin = c x (b_log_deg + b_lrec30) of K_LIN (mean-field returns exponent; "
