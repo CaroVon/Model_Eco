@@ -172,6 +172,22 @@ def fig_flowstock(save, outs):
     save(fig, "fig_flowstock", outs)
 
 
+def fig_eta(save, outs):
+    X = pd.read_csv(T / "v2m_eta_trend.csv")
+    fig, ax = plt.subplots(figsize=(W * 0.62, 2.4))
+    for k, col, mk, lab in [("LIN", LIN, "o", "Linear kernel, scale $c$"), ("HINGE", HIN, "o", "Hinge kernel, scale $c$"),
+                            ("BC", STEP, "s", "Box--Cox kernel"), ("REAL", INK, "*", "Real network")]:
+        x = X[X.kernel == k]
+        ax.scatter(x.eta, x.trend, color=col, marker=mk, s=40 if k in ("BC", "REAL") else 18, label=lab, zorder=3)
+    ax.axvline(1, color=MUTED, lw=0.8, ls="--")
+    ax.axhline(0, color=MUTED, lw=0.6)
+    ax.set_xlabel("Effective flow elasticity $\\hat\\eta$ (2024Q1 on)")
+    ax.set_ylabel("Change in top-10 share,\n2024Q1 to the end")
+    ax.grid(axis="y")
+    ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(1.0, 1.0))
+    save(fig, "fig_eta", outs)
+
+
 def all_figures(save, outs):
-    for f in (fig_puzzle, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock):
+    for f in (fig_puzzle, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock, fig_eta):
         f(save, outs)

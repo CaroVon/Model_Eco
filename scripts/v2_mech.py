@@ -1072,9 +1072,134 @@ def part_phase():
     print(D.round(4).to_string(), flush=True)
 
 
+BC_GRID_D = [-0.6, -0.4, -0.2]
+BC_GRID_R = [-0.4, -0.2, 0.0]
+
+
+def part_bc_kernel():
+    """Joint Box-Cox kernel on all training first adoptions: log_deg -> boxcox(max(d,1), lam_d), lrec30 ->
+    boxcox(1+r, lam_r), all other features of the five-group model; 3 x 3 grid of (lam_d, lam_r). The best pair by
+    in-sample log-likelihood is saved for the growth simulator (v2_grow.py K_BC) -> v2_mech/bc_fit.pkl, v2m_bc_kernel."""
+    from hfpa.features.groups import GROUPS5
+    from hfpa.v2data import drop_constant
+    rows, ch = load_rows(SPEC, "planA")
+    d = np.exp(rows.log_deg.to_numpy(np.float64))
+    r1 = np.exp(rows.lrec30.to_numpy(np.float64))
+    for ld in BC_GRID_D:
+        rows[f"bcd_{ld}"] = boxcox(d, ld).astype(np.float32)
+    for lr in BC_GRID_R:
+        rows[f"bcr_{lr}"] = boxcox(r1, lr).astype(np.float32)
+    tr, ho = split(rows, ch)
+    del rows
+    base = sum(GROUPS5.values(), [])
+    out, fits = [], {}
+    for ld in BC_GRID_D:
+        for lr in BC_GRID_R:
+            feats = drop_constant(tr, [f if f not in ("log_deg", "lrec30") else (f"bcd_{ld}" if f == "log_deg" else
+                                                                                 f"bcr_{lr}") for f in base])
+            res = fit_one(tr.reset_index(drop=True), ho.reset_index(drop=True), feats, ch)
+            c = res["coef"]
+            a, g = c[f"bcd_{ld}"], c[f"bcr_{lr}"]
+            sup = c.get("has_deg", 0.0) + (a / abs(ld) if ld < 0 else np.inf) + (g / abs(lr) if lr < 0 else np.inf)
+            rec = dict(lam_d=ld, lam_r=lr, n=res["n"], ll=res["ll"], hold_gain=res["hold_gain"], alpha=a,
+                       se_alpha=res["se"][f"bcd_{ld}"], gamma=g, se_gamma=res["se"][f"bcr_{lr}"],
+                       has_deg=c.get("has_deg", np.nan), sup_pop_utility=sup)
+            out.append(rec)
+            fits[(ld, lr)] = dict(feats=feats, coef=np.array([c[x] for x in feats]), lam_d=ld, lam_r=lr)
+            print({k: (round(v, 4) if isinstance(v, float) else v) for k, v in rec.items()}, flush=True)
+    D = pd.DataFrame(out)
+    D["LR_vs_best"] = 2 * (D.ll - D.ll.max())
+    best = D.loc[D.ll.idxmax()]
+    B = fits[(best.lam_d, best.lam_r)]
+    pickle.dump(dict(best=B, fits=fits), open(OUT / "bc_fit.pkl", "wb"))
+    write(D, "v2m_bc_kernel", "Joint Box-Cox kernel, all training first adoptions (3 x 3 grid of curvatures)",
+          "alpha / gamma = coefficients on boxcox(max(d,1), lam_d) / boxcox(1+r, lam_r); sup_pop_utility = has_deg + "
+          "alpha/|lam_d| + gamma/|lam_r| (upper bound of the popularity utility, Lemma bounded; inf if a curvature is "
+          "0). The best pair is used by v2_grow.py K_BC.")
+
+
+def traj_stats(par, t):
+    """Per quarter: cumulative top-10 share at the quarter end; stock share of the top 10 before the quarter and
+    their share of the quarter's first adoptions."""
+    q = pd.to_datetime(t, unit="s").to_period("Q")
+    o = np.argsort(t, kind="stable")
+    par, q = par[o], q[o]
+    out = []
+    for qq in sorted(set(q)):
+        c = pd.Series(par[q <= qq]).value_counts()
+        prev = pd.Series(par[q < qq]).value_counts()
+        flow = par[q == qq]
+        st = fl = np.nan
+        if len(prev) >= 10:
+            H = list(prev.index[:10])
+            st, fl = float(prev.iloc[:10].sum() / prev.sum()), float(np.isin(flow, H).mean())
+        out.append(dict(quarter=str(qq), top10=float(c.iloc[:10].sum() / c.sum()), stock_top10_start=st,
+                        flow_share_stock_top10=fl))
+    return out
+
+
+def flow_elasticity(par, t, q0="2024Q1", min_stock=5):
+    """Effective flow elasticity eta: Poisson regression of a model's first adoptions within a quarter on the log of
+    its first adoptions before the quarter (quarter FE), models with stock >= min_stock, quarters from q0. Under
+    the mean-field direction result, eta < 1 means the head's flow share falls short of its stock share."""
+    import statsmodels.api as sm
+    q = pd.to_datetime(t, unit="s").to_period("Q").astype(str).to_numpy()
+    D = pd.DataFrame({"q": q, "p": par})
+    rows = []
+    for qq in sorted(set(q)):
+        if qq < q0:
+            continue
+        stock = D[D.q < qq].p.value_counts()
+        stock = stock[stock >= min_stock]
+        flow = D[D.q == qq].p.value_counts().reindex(stock.index).fillna(0)
+        rows.append(pd.DataFrame({"q": qq, "stock": stock.to_numpy(), "flow": flow.to_numpy()}))
+    X = pd.concat(rows, ignore_index=True)
+    Z = pd.get_dummies(X.q, drop_first=False, dtype=float)
+    Z["log_stock"] = np.log(X.stock)
+    m = sm.GLM(X.flow, Z, family=sm.families.Poisson()).fit(cov_type="HC1")
+    return float(m.params["log_stock"]), float(m.bse["log_stock"]), len(X)
+
+
+def part_bcgrow():
+    """Closed loop of the joint Box-Cox kernel (v2_grow.py K_BC, 5 seeds): quarterly trajectory and head drift,
+    against the linear and hinge kernels at c = 1 and the real network -> v2m_bc_traj; flow elasticity eta of every
+    full-horizon closed loop (K_BC, phase runs) and of the real network -> v2m_eta."""
+    ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t"]).set_index("choice_id").t
+    tr, eta = [], []
+    files = sorted(glob.glob(str(OUTD / "K_BC_[0-9].parquet")))
+    for f in files:
+        sd = int(os.path.basename(f)[:-8].rsplit("_", 1)[1])
+        r = pd.read_parquet(f)
+        t = ch.loc[r.choice_id].to_numpy()
+        tr += [dict(kernel="BC", c=1.0, seed=sd, **x) for x in traj_stats(r.sim_parent.to_numpy(), t)]
+        e, se, n = flow_elasticity(r.sim_parent.to_numpy(), t)
+        eta.append(dict(kernel="BC", c=1.0, seed=sd, eta=e, se=se, n=n))
+    r = pd.read_parquet(files[0])
+    t = ch.loc[r.choice_id].to_numpy()
+    tr += [dict(kernel="REAL", c=np.nan, seed=0, **x) for x in traj_stats(r.real_parent.to_numpy(), t)]
+    e, se, n = flow_elasticity(r.real_parent.to_numpy(), t)
+    eta.append(dict(kernel="REAL", c=np.nan, seed=0, eta=e, se=se, n=n))
+    for f in sorted(glob.glob(str(OUTD / "mech" / "PH_*__full__*.parquet"))):
+        net, _, sd = os.path.basename(f)[:-8].split("__")
+        _, k, cs = net.split("_")
+        r = pd.read_parquet(f)
+        t = ch.loc[r.choice_id].to_numpy()
+        e, se, n = flow_elasticity(r.sim_parent.to_numpy(), t)
+        eta.append(dict(kernel=k, c=float(cs), seed=int(sd), eta=e, se=se, n=n))
+        print(net, sd, round(e, 3), flush=True)
+    write(pd.DataFrame(tr), "v2m_bc_traj", "Closed loop of the joint Box-Cox kernel: quarterly trajectory and head "
+          "drift (5 seeds) and the real network", "Columns as in v2m_phase_traj.")
+    E = pd.DataFrame(eta)
+    write(E, "v2m_eta", "Effective flow elasticity of the head, 2024Q1 to the end of the data",
+          "eta = Poisson coefficient of a model's first adoptions within a quarter on log(first adoptions before the "
+          "quarter), quarter FE, models with at least 5 earlier first adoptions; HC1 SE. Closed loops: K_BC (5 seeds) "
+          "and the phase runs (kernel x scale c, 3 seeds); REAL = observed first adoptions.")
+    print(E.groupby(["kernel", "c"], dropna=False).eta.agg(["mean", "std"]).round(3).to_string(), flush=True)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase"])
+    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow"])
     ap.add_argument("--test", choices=["np", "bc", "rank", "conf", "type"])
     ap.add_argument("--fracs", type=float, nargs="*", default=[0.1, 0.25, 0.5])
     ap.add_argument("--seeds", type=int, nargs="*", default=[0, 1])
@@ -1088,6 +1213,10 @@ if __name__ == "__main__":
         part_corr()
     if a.part == "phase":
         part_phase()
+    if a.part == "bc_kernel":
+        part_bc_kernel()
+    if a.part == "bcgrow":
+        part_bcgrow()
     if a.part == "s5":
         part_s5()
     if a.part == "succ_full":

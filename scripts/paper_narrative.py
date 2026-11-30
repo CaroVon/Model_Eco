@@ -451,9 +451,13 @@ def growth_table(macro, put):
     G = pd.read_csv(T / "v2_grow.csv").set_index("network")
     K = pd.read_csv(T / "v2m_kernel_full.csv").set_index("model")
     rows = []
-    for k, lab in [("K_LIN", "Linear (power law)"), ("K_HINGE", "Hinge (S-shaped)"), ("K_HINGE_FE", "Hinge + hub FE")]:
+    BCK = pd.read_csv(T / "v2m_bc_kernel.csv")
+    hold = dict(K.hold_gain)
+    hold["K_BC"] = BCK.loc[BCK.ll.idxmax(), "hold_gain"]
+    for k, lab in [("K_LIN", "Linear (power law)"), ("K_HINGE", "Hinge (S-shaped)"), ("K_BC", "Box--Cox (bounded)"),
+                   ("K_HINGE_FE", "Hinge + hub FE")]:
         r = G.loc[k]
-        rows.append(f"{lab} & {K.loc[k, 'hold_gain']:.3f} & {r.top10_mean:.3f} ({r.top10_std:.3f}) & "
+        rows.append(f"{lab} & {hold[k]:.3f} & {r.top10_mean:.3f} ({r.top10_std:.3f}) & "
                     f"{r.eff_parents_mean:,.0f} & {r.gini_mean:.3f} & {r.tail_alpha_mean:.2f} & {r.turnover_mean:.2f} & "
                     f"{r.n_parents_mean:,.0f} \\\\")
     r = G.loc["REAL"]
@@ -489,3 +493,64 @@ def flowstock(macro, put):
         macro(f"gap{nm}", f"{late[k].mean():+.3f}".replace("-", "$-$"))
         macro(f"gapNeg{nm}", str(int((late[k] < 0).sum())))
     macro("gapQuarters", str(len(late)))
+
+
+def bc_eta(macro, put):
+    """Box-Cox closed loop (K_BC) and the effective flow elasticity eta of the closed loops and the real network."""
+    BCK = pd.read_csv(T / "v2m_bc_kernel.csv")
+    b = BCK.loc[BCK.ll.idxmax()]
+    K = pd.read_csv(T / "v2m_kernel_full.csv").set_index("model")
+    G = pd.read_csv(T / "v2_grow.csv").set_index("network")
+    neg = lambda x: x.replace("-", "$-$")
+    macro("bcJointLamD", neg(f"{b.lam_d:.1f}"))
+    macro("bcJointLamR", neg(f"{b.lam_r:.1f}"))
+    macro("bcJointHold", f"{b.hold_gain:.3f}")
+    macro("bcJointVsLin", f"{b.ll - K.loc['K_LIN', 'll']:,.0f}")
+    macro("bcJointVsHinge", f"{K.loc['K_HINGE', 'll'] - b.ll:,.0f}")
+    macro("bcJointSup", f"{b.sup_pop_utility:.1f}")
+    for m, nm in [("TopTen", "top10_mean"), ("Eff", "eff_parents_mean"), ("Gini", "gini_mean"), ("Tail", "tail_alpha_mean"),
+                  ("Turn", "turnover_mean")]:
+        v = G.loc["K_BC", nm]
+        macro(f"growBC{m}", f"{v:,.0f}" if m == "Eff" else (f"{v:.3f}" if m in ("TopTen", "Gini") else f"{v:.2f}"))
+    macro("growBCTopTenSd", f"{G.loc['K_BC', 'top10_std']:.3f}")
+    BT = pd.read_csv(T / "v2m_bc_traj.csv")
+    bt = BT[BT.kernel == "BC"].groupby("quarter").top10.mean()
+    macro("bcTrajPeak", f"{bt.loc[[q for q in bt.index if q >= '2024Q1']].max():.3f}")
+    macro("bcTrendLate", neg(f"{bt.iloc[-1] - bt['2024Q1']:.3f}"))
+    rows = []
+    for _, r in BCK.sort_values(["lam_d", "lam_r"]).iterrows():
+        sup = "$\\infty$" if not np.isfinite(r.sup_pop_utility) else f"{r.sup_pop_utility:.1f}"
+        rows.append(f"{r.lam_d:.1f} & {r.lam_r:.1f} & {r.ll - BCK.ll.max():,.0f} & {r.hold_gain:.3f} & {r.alpha:.2f} "
+                    f"({r.se_alpha:.2f}) & {r.gamma:.2f} ({r.se_gamma:.2f}) & {sup} \\\\")
+    put("tab_bckernel", tex_table(
+        "tab:bckernel",
+        "Joint Box--Cox kernel on all training first adoptions: $\\varphi(\\log d) = \\alpha (d^{\\lambda_d} - 1)/\\lambda_d$, "
+        "$\\psi(\\log(1+r)) = \\gamma ((1+r)^{\\lambda_r} - 1)/\\lambda_r$, all other features of the main specification. "
+        "$\\Delta\\ell$ against the best pair; holdout gain in nats per choice; clustered SE in parentheses; bound = upper "
+        "bound of the popularity utility, $\\beta + \\alpha/|\\lambda_d| + \\gamma/|\\lambda_r|$ (\\cref{lem:bounded}).",
+        "rrrrrrr", "$\\lambda_d$ & $\\lambda_r$ & $\\Delta\\ell$ & Holdout gain & $\\alpha$ & $\\gamma$ & Bound", rows,
+        size="\\footnotesize"))
+    # eta
+    E = pd.read_csv(T / "v2m_eta.csv")
+    e = E.groupby(["kernel", "c"], dropna=False).eta.mean()
+    macro("etaReal", f"{E[E.kernel == 'REAL'].eta.iloc[0]:.2f}")
+    macro("etaRealSe", f"{E[E.kernel == 'REAL'].se.iloc[0]:.2f}")
+    macro("etaLin", f"{e.loc[('LIN', 1.0)]:.2f}")
+    macro("etaHinge", f"{e.loc[('HINGE', 1.0)]:.2f}")
+    macro("etaBC", f"{e.loc[('BC', 1.0)]:.2f}")
+    TR = pd.read_csv(T / "v2m_phase_traj.csv")
+    tr = TR[TR.kernel != "REAL"].groupby(["kernel", "c", "quarter"]).top10.mean().unstack("quarter")
+    d = (tr["2025Q3"] - tr["2024Q1"])
+    ek = e[e.index.get_level_values(0).isin(["LIN", "HINGE"])]
+    X = pd.DataFrame({"eta": ek, "trend": d}).dropna()
+    rr = BT[BT.kernel == "REAL"].set_index("quarter").top10
+    X.loc[("BC", 1.0), :] = [e.loc[("BC", 1.0)], bt.iloc[-1] - bt["2024Q1"]]
+    X.loc[("REAL", 0.0), :] = [E[E.kernel == "REAL"].eta.iloc[0], rr.iloc[-1] - rr["2024Q1"]]
+    agree = (X.eta < 1) == (X.trend < 0)
+    macro("etaAgree", str(int(agree.sum())))
+    macro("etaN", str(len(X)))
+    macro("etaCorr", f"{np.corrcoef(X.eta, X.trend)[0, 1]:.2f}")
+    bad = X[~agree]
+    macro("etaBadTrendMax", f"{bad.trend.abs().max():.3f}" if len(bad) else "0")
+    macro("etaBadCMax", f"{max(c for _, c in bad.index):.2f}" if len(bad) else "--")
+    X.reset_index().rename(columns={"level_0": "kernel", "level_1": "c"}).to_csv(T / "v2m_eta_trend.csv", index=False)
