@@ -1274,6 +1274,30 @@ def part_rpar_nets():
     print(M.groupby(["until", "network"])[["top10", "eff_parents", "gini", "tail_alpha", "turnover", "eta"]].mean().round(3).to_string())
 
 
+def part_rpar_full_nets():
+    """Full scale of the momentum-parametrization round: closed loops K_RLIN / K_RHINGE (1[r>0] + log r, full-sample
+    fits, 5 seeds) against K_LIN / K_HINGE (log(1 + r)) and REAL: metrics of every seed (v2_networks.metrics) and the
+    flow elasticity eta of the head -> v2m_rpar_full_nets."""
+    from v2_networks import metrics
+    ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t"]).set_index("choice_id").t
+    rec, real = [], None
+    for net in ("K_LIN", "K_RLIN", "K_HINGE", "K_RHINGE"):
+        for f in sorted(glob.glob(str(OUTD / f"{net}_[0-9].parquet"))):
+            sd = int(os.path.basename(f)[:-8].rsplit("_", 1)[1])
+            r = pd.read_parquet(f)
+            t = ch.loc[r.choice_id].to_numpy()
+            rec.append(dict(network=net, seed=sd, **metrics(r.sim_parent.to_numpy(), t),
+                            eta=flow_elasticity(r.sim_parent.to_numpy(), t)[0]))
+            if real is None:
+                real = dict(network="REAL", seed=0, **metrics(r.real_parent.to_numpy(), t),
+                            eta=flow_elasticity(r.real_parent.to_numpy(), t)[0])
+    D = pd.DataFrame(rec + [real])
+    write(D, "v2m_rpar_full_nets", "Closed loops, momentum parametrization at full scale: 1[r>0] + log r (K_RLIN / "
+          "K_RHINGE) vs log(1 + r) (K_LIN / K_HINGE), full-sample fits, 5 seeds",
+          "Metrics as in v2_networks.metrics; eta = flow elasticity of the head (flow_elasticity, 2024Q1 on).")
+    print(D.groupby("network")[["top10", "eff_parents", "gini", "tail_alpha", "turnover", "eta"]].agg(["mean", "std"]).round(3).to_string())
+
+
 def traj_stats(par, t):
     """Per quarter: cumulative top-10 share at the quarter end; stock share of the top 10 before the quarter and
     their share of the quarter's first adoptions."""
@@ -1355,7 +1379,7 @@ def part_bcgrow():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets"])
+    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets", "rpar_full_nets"])
     ap.add_argument("--test", choices=["np", "bc", "rank", "conf", "type"])
     ap.add_argument("--fe", action="store_true", help="--part rpar: hub FE versions")
     ap.add_argument("--fracs", type=float, nargs="*", default=[0.1, 0.25, 0.5])
@@ -1378,6 +1402,8 @@ if __name__ == "__main__":
         part_rpar(a.fracs, a.seeds, a.fe)
     if a.part == "rpar_nets":
         part_rpar_nets()
+    if a.part == "rpar_full_nets":
+        part_rpar_full_nets()
     if a.part == "s5":
         part_s5()
     if a.part == "succ_full":

@@ -50,10 +50,13 @@ DAY = 86400
 S_PPS = 300
 NETS = ["SF", "QF", "EST", "SF_FE", "EST_FE", "SF_NOMOM", "SF_CUM", "SUCC_FULL", "SUCC_POP", "SAT_BASE", "SAT_SPL",
         "NP_LIN", "NP_STEPC", "NP_STEPF", "NP_HINGE", "K_LIN", "K_HINGE", "K_HINGE_FE",
-        "PF_BASE", "PF_MATCH2", "PF_BOOST", "PF_DEMOTE", "PF_CAP", "K_BC", "R_LIN", "R_HINGE"]
+        "PF_BASE", "PF_MATCH2", "PF_BOOST", "PF_DEMOTE", "PF_CAP", "K_BC", "R_LIN", "R_HINGE", "K_RLIN", "K_RHINGE"]
 # R_LIN / R_HINGE: momentum as 1[r > 0] + log r instead of log(1 + r) (v2_mech.py --part rpar -> rpar_fit.pkl, 50%
 # author subsample, seed 0; compare with NP_LIN / NP_HINGE, the log(1 + r) fits on the same subsample)
 R_NETS = {"R_LIN": ("linear, 1[r>0] + log r", "lin_r"), "R_HINGE": ("hinge, 1[r>0] + log r", "hinge_r")}
+# K_RLIN / K_RHINGE: the same on all training first adoptions (--part rpar --fracs 1.0 -> rpar_fit_full.pkl), 5 seeds,
+# compared with K_LIN / K_HINGE (log(1 + r), kernel_fit.pkl)
+KR_NETS = {"K_RLIN": ("linear, 1[r>0] + log r", "lin_r"), "K_RHINGE": ("hinge, 1[r>0] + log r", "hinge_r")}
 # PF_*: platform interventions in the closed loop, on the K_HINGE model: MATCH2 = match coefficients x 2; BOOST =
 # +0.5 utility for candidates with fewer than 10 adoptions and younger than 90 days (cold-start exposure); DEMOTE =
 # -0.5 for candidates with 1,000 or more adoptions; CAP = displayed counts capped at d = 100 and r = 30 (log_deg and
@@ -250,6 +253,8 @@ class Grow:
         self.np_fit = pickle.load(open(npf, "rb")) if npf.exists() else None
         rpf = CDIR / "v2_mech" / "rpar_fit.pkl"
         self.rpar_fit = pickle.load(open(rpf, "rb")) if rpf.exists() else None
+        rpf = CDIR / "v2_mech" / "rpar_fit_full.pkl"
+        self.rpar_full = pickle.load(open(rpf, "rb")) if rpf.exists() else None
         self.basis = None  # (basis function, weights) for the NP_* and K_* nets
         bf = CDIR / "v2_mech" / "bc_fit.pkl"
         self.bc_fit = pickle.load(open(bf, "rb"))["best"] if bf.exists() else None
@@ -334,9 +339,9 @@ class Grow:
             w[ik] *= float(cs)
             if k == "HINGE":
                 self.basis = (self.BASES["hinge"], float(cs) * np.array([c.get(x, 0.0) for x in self.HINGE]))
-        elif net in R_NETS:
-            name, bn = R_NETS[net]
-            R = self.rpar_fit[(name, 0.5, 0)]
+        elif net in R_NETS or net in KR_NETS:
+            name, bn = R_NETS[net] if net in R_NETS else KR_NETS[net]
+            R = self.rpar_fit[(name, 0.5, 0)] if net in R_NETS else self.rpar_full[(name, 1.0, 0)]
             c = dict(zip(R["feats"], R["coef"]))
             w = np.array([c.get(f, 0.0) for f in self.feats])  # lrec30 is not in the fit: weight 0
             fn = self.BASES[bn]
