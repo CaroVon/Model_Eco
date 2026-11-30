@@ -1,7 +1,8 @@
 """Builds notebooks/note5_narrative.ipynb (unexecuted). Executed afterwards by nbconvert in a Slurm job.
 
-2026-11-28: the new narrative after the mechanism round (scripts/v2_mech.py, v2_grow.py): the shape of the
-popularity response (the attachment kernel) and how it governs market structure."""
+2026-11-30: rewritten to follow the paper's new structure (Sections 5-8, Appendices F-G): the shape of the
+popularity response sets the direction of concentration, the scale only its level. Figures are drawn by the same
+functions as the paper (scripts/paper_figures_kernel.py); methods are documented in note3 Part II (sections 14-22)."""
 import nbformat as nbf
 
 cells = []
@@ -10,599 +11,376 @@ code = lambda s: cells.append(nbf.v4.new_code_cell(s.strip("\n")))
 
 # =====================================================================================================================
 md(r"""
-# 笔记 5：新的论文叙事——流行的回报曲线如何决定市场结构
+# 笔记 5：新叙事下的全部结果
 
-这份笔记确定论文的新叙事逻辑：主张是什么、由哪些结果支撑、每个结果的可靠程度，以及正文与附录的分配。它取代笔记 4 中第 6、7 章的安排；笔记 4 的第 5 章内容大部分保留，作为新叙事的基础。
+这份笔记按论文现在的结构（Overleaf，第 5–8 章与附录 F、G）整理全部结果：每一节给出做法、结果表或图、怎么读，以及在论文中的位置。方法的定义与推导在笔记 3 第二部分（第 14–22 节）。
 
-## 0.1 一句话主张
-> 开发者选择基础模型时几乎只看流行，但流行的回报是 **S 形**的：最初的少数采纳者让一个模型"起飞"，此后再多的采纳几乎不再增加吸引力。回报曲线的**形状**决定市场随时间集中还是分散，回报的**尺度**只决定集中的水平。文献默认的对数线性设定（幂律核）在估计值附近预测市场越长越集中，并且无论怎样缩放都复现不了真实轨迹；S 形曲线不经任何重新校准，就同时复现了真实的集中水平与下降方向。
+## 0.1 主张
+> 开发者选择基础模型时几乎只看流行，但流行的回报是 **S 形**的：最初的少数采纳者让一个模型"起飞"，此后再多的采纳几乎不再增加吸引力。回报曲线的**形状**决定市场随时间集中还是分散，回报的**尺度**只决定集中的水平。文献默认的对数线性设定（幂律核）无论怎样缩放都复现不了真实轨迹；弹性递减的回报曲线（分段核、有界的 Box-Cox 核）不经重新校准就复现了真实的水平与方向。方向由一个可测的数决定：头部的流量弹性是否小于 1。
 
-## 0.2 为什么要换叙事
-- **原叙事**（笔记 4）的结论是"流行解释 92% 的选择，其中累积优势只占四分之一"。它成立，但属于"valid but boring"。
-- **探索中出现了一个谜题：** 用同一份数据估计的模型，在逐步预测时几乎完全复现真实网络；一旦让模型自己的选择反馈回网络状态，网络就过度集中，并且越长越集中，而真实市场越长越分散。
-- **逐一排除之后，唯一同时满足三条标准的解释是函数形式**，即流行回报曲线的形状（§2.3 的标准，§3 的检验）。
-- **2026-11-29 修订：** 相图（§4.5）否定了早先"对数线性设定把市场放在临界点上"的说法。在有限时间、持续有新模型进入的市场里，κ=1 处没有拐点。主张因此改为"形状决定方向，尺度决定水平"。
-- 这把论文从"流行有多重要"转向"流行的回报是什么形状、这个形状如何决定市场结构"，有一个可估计的核心参数，有理论框架，也有政策含义。
+## 0.2 叙事的两次修订
+1. **从"流行占 92%"到"回报曲线的形状"（11-26 至 11-28）：** 原叙事只是描述性分解。闭环模拟暴露出一个谜题：同一份数据估计的模型在闭环中越长越集中，真实市场却越长越分散。逐一排除之后，唯一的合格解释是函数形式。
+2. **从"临界点"到"形状决定方向"（11-29）：** 相图显示线性核在弹性 $=1$ 处没有拐点，"把市场放在临界点上"的说法被放弃。
+3. **补上方向的定理（11-30）：** 方向命题（流量弹性 $\le1$ 则头部份额下降），并在 20 个网络上用 $\hat\eta$ 检验；有界的 Box-Cox 核闭环让命题 1 在数据上闭合。
 
 ## 0.3 口径
-- **样本：** 首次采纳（plan A），(d+1) PPS 候选集，五组特征，按选择加权；与笔记 4 的主规格 P5 相同。
-- **小规模结果：** 来自 10%、25%、50% 的作者子样本（各 2 个种子）和截止到 2024-03、2024-09 的生长。按约定，结论在各档之间稳定才写进笔记。
-- **全量结果：** 主规格的三个连接核（线性、分段、分段 + 枢纽 FE）在全样本上估计，并生长到全期、5 个种子（§4.4）；相图的 18 个网络（两种核 × 9 个尺度）生长到全期、3 个种子（§4.5）。
-- **代码：** `scripts/v2_mech.py`（各项检验）、`scripts/v2_grow.py`（带反馈的生长）。所有表在 `results/tables/v2/v2m_*`。重跑本笔记：`sbatch slurm/nb.sbatch notebooks/note5_narrative.ipynb`。
+- **样本：** 首次采纳（plan A），(d+1) PPS 候选集，五组特征；训练期 117,509 次，留出最后 10%。
+- **闭环：** 真实事件序列，主选择的父模型重新抽取，所有特征按模拟状态重算；全样本核各 5 个种子，相图 3 个种子。
+- **代码与表：** `scripts/v2_mech.py`、`scripts/v2_grow.py`；表在 `results/tables/v2/v2m_*`；论文的数字、表、图由 `scripts/paper_tables.py`、`paper_figures.py` 生成。
+- **重跑：** `sbatch slurm/nb.sbatch notebooks/note5_narrative.ipynb`。
 """)
 
 code(r"""
-import os, sys, glob, pickle, warnings
+import os, sys, warnings
 os.environ.setdefault("ACMEC_DATA_ROOT", "/net/spaces/jevans/klab/caroyf/data/ACMEC")
-sys.path.insert(0, "/home/caroyf/myproject/ACMEC/src")
+sys.path.insert(0, "/home/caroyf/myproject/ACMEC/src"); sys.path.insert(0, "/home/caroyf/myproject/ACMEC/scripts")
 import numpy as np, pandas as pd
 import matplotlib.pyplot as plt
 from IPython.display import display
 warnings.filterwarnings("ignore")
 TAB = "/net/spaces/jevans/klab/caroyf/data/ACMEC/results/tables/v2"
-C = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]; GRAY = "#8a8984"
-plt.rcParams.update({"figure.dpi": 110, "axes.spines.top": False, "axes.spines.right": False,
-                     "axes.grid": True, "grid.color": "#e6e6e6", "grid.linewidth": 0.6, "font.size": 9})
+plt.rcParams.update({"figure.dpi": 120, "axes.spines.top": False, "axes.spines.right": False, "font.size": 8,
+                     "axes.grid": True, "grid.color": "#e6e6e6", "grid.linewidth": 0.5, "axes.axisbelow": True})
 pd.set_option("display.width", 220); pd.set_option("display.max_columns", 30)
 show = display
 tab = lambda name: pd.read_csv(f"{TAB}/{name}.csv")
+import paper_figures_kernel as PFK  # the paper's own figure functions
+fig = lambda f: f(lambda F, name, outs: (display(F), plt.close(F)), None)
 """)
 
 # =====================================================================================================================
 md(r"""
-## 1. 谜题：流行主导每一次选择，市场却越长越分散
+## 1. 谜题：流行主导每一次选择，市场却越长越分散（论文第 5 章）
 
-**事实一（第 5 章）：** 流行解释了选择似然增益的 91.6%，需求匹配 5.2%，通用质量几乎为零。
+**事实一：** 在 Shapley 分解中，流行占对数似然增益的 91.6%（95% CI 91.1–91.9），需求匹配 5.2%，通用质量几乎为零（附录 F）。
 
-**事实二：** 真实网络的头部集中随时间下降。同一批首次采纳，截止到不同时点：
+**事实二：** 真实网络的累积 top-10 份额在 2023Q2 达到 0.53 的峰值，此后一路下降：2024Q1 为 0.326，期末 2025Q3 为 0.219。
 
-| 截止 | 真实网络 top-10 份额 |
-|---|---|
-| 2024-03 | 0.326 |
-| 2024-09 | 0.284 |
-| 全期 | 0.219 |
-
-**事实三：** 用同一份数据估计的标准模型（对数线性的流行项），让它的选择反馈回网络后，集中随时间**上升**，全期 top-10 份额约 0.39，远超种子间的波动。
-
-**谜题：** 如果开发者几乎只看流行，为什么市场没有越来越集中？为什么用他们的选择估计出的模型却会？
-
-下表给出机制探索中所有生长网络与真实网络的比较（同一批选择、同一截止时点）。
+**事实三：** 同一份选择估计的主规格（幂律核），回放时复现真实水平，闭环时过度集中并在 2024 年继续上升。
 """)
 
 code(r"""
-M = tab("v2m_mech_nets")
-keep = ["REAL", "NP_LIN", "NP_HINGE", "NP_STEPF"]
-G = (M[M.network.isin(keep)].groupby(["until", "network"])
-     [["top10", "eff_parents", "gini", "tail_alpha", "turnover", "org_turnover", "overlap_real_top10"]].mean())
-G["top10_range_over_seeds"] = M[M.network.isin(keep)].groupby(["until", "network"]).top10.agg(lambda x: x.max() - x.min())
-show(G.round(3))
+fig(PFK.fig_puzzle)
+G = tab("v2_grow").set_index("network"); C = tab("v2s_conc_P5").set_index("model")
+T1 = pd.DataFrame({
+    "replay, popularity only": C.loc["pop", ["top10", "eff_parents", "gini"]].values,
+    "replay, full linear": C.loc["full (no FE)", ["top10", "eff_parents", "gini"]].values,
+    "closed loop, popularity only": G.loc["SF", ["top10_mean", "eff_parents_mean", "gini_mean"]].values,
+    "closed loop, full linear": G.loc["K_LIN", ["top10_mean", "eff_parents_mean", "gini_mean"]].values,
+    "real": G.loc["REAL", ["top10_mean", "eff_parents_mean", "gini_mean"]].values}, index=["top10", "eff_parents", "gini"]).T
+show(T1.round(3))
 """)
 
 md(r"""
-**怎么读：** `NP_LIN` 是线性设定，`NP_HINGE` 是分段线性，`NP_STEPF` 是细分箱，三者在同一个 50% 作者子样本上估计。
-- 线性设定的头部集中随时间上升（0.27 → 0.32），尾部偏薄（尾指数约 2.2），Gini 偏低。
-- 两种灵活设定都复现了真实的分布形状（Gini 约 0.81–0.83，尾指数约 1.8），以及集中随时间**下降**的方向。
-- 头部集中的水平：分段线性接近真实，细分箱略低（约 0.04–0.06），差异来自最顶端的形状（§3.5）。
-- 机构层面的更替率（`org_turnover`）三种设定都高于真实，这是新叙事尚未解释的部分（§8）。
-""")
+**怎么读：**
+- 回放把状态取自现实，任何重视 degree 的模型都继承真实集中（top-10：0.212–0.225，真实 0.219）。由命题 2 与推论 1，回放和似然一样只在真实状态上评价模型，看不出问题。
+- 闭环中模型自己生成状态：top-10 约 0.39，有效父模型 509（真实 837），尾部更薄（2.08 对 1.66）。
+- 闭环把约 10% 的被选父模型推到真实数据中从未出现过的 degree 上，那里的核是外推。
 
-# =====================================================================================================================
-md(r"""
-## 2. 方法上的关键区分：一步预测与闭环生长
-
-### 2.1 两种模拟
-两者都保留真实的事件序列（谁、何时、在哪个模态第一次采纳父模型），只重新抽取"选哪个父模型"。
-
-- **(a) 回放（开环）：** 每次选择的候选集和特征都取自**真实**历史；抽中的父模型不写回网络。回放网络 $=\sum_k P(\cdot\mid \text{真实 }s_{t_k})$。它检验条件分布 $P(\cdot\mid s)$ 是否正确，这正是最大似然的目标。
-- **(b) 生长（闭环）：** 抽中的父模型写回网络，下一次选择的候选集和全部特征都按**模拟**状态重算。网络是"选择 → 状态 → 选择"这个动态系统的路径。
-
-### 2.2 为什么只有 (b) 能检验"生成"
-- $t_k$ 时刻的集中几乎完全存储在状态 $s_{t_k}$ 里（谁已有很多采纳者、谁近期很热），而状态是过往选择累积的结果。
-- 回放把状态取自现实，任何给 degree 较大权重的模型都会继承现实的集中：只用流行（0.225）、不含 FE 的完整模型（0.212）、含 FE 的完整模型（0.222）都接近真实的 0.219。所以回放只是一步校准检验。
-- 类比：时间序列模型可以一步预测很准，长期方差却完全错误。网络集中是长期性质。
-- **对第 7 章的含义：** 平台反事实（匹配 ×2 时集中不变）是在回放中算的，只说明一步之内不变，需要在 (b) 中重做（§7.2 已在闭环中重做）。
-
-### 2.3 判断一个解释是否合格的三条标准
-网络差距真实存在，必须解释。但只用网络矩去校准模型（比如加一个专门消除差距的项）会掩盖问题：只用流行估计的模型选择拟合更差，生成的网络反而更接近真实，正是两个误差抵消的例子。一个合格的解释必须：
-1. 从选择数据估计，而不是对着网络矩校准；
-2. 不让样本外的选择拟合变差；
-3. 在闭环中缩小差距。
-
-### 2.4 为什么函数形式不同于遗漏变量
-- 遗漏变量的集合无界且不可观测，永远无法确认找全。
-- 函数形式是**已观测变量**的一维函数，可以非参数地估计（sieve：逐步加细的近似）；继续加细而结论不变，就说明形状已经找对。这是一个可检验的收敛标准（§3.1）。
-""")
-
-# =====================================================================================================================
-md(r"""
-## 3. 回报曲线：S 形，而不是幂律
-
-**对象：** 选择概率 $P(l)\propto\exp\big(f(d_l)+g(r_l)+\theta^\top x_l-\log\pi_l\big)$，其中 $d$ 是累积采纳数，$r$ 是近 30 天采纳数。流行部分等价于网络形成中的**连接核** $A(d,r)=e^{f(d)+g(r)}$。
-- **线性设定：** $f(d)=\beta_0\mathbb 1[d>0]+\alpha\log d$，即幂律核 $A\propto d^{\alpha}$（优先连接族）。
-- **分段线性：** $\log d$ 在 $d=10,100,1000$ 设节点，$\log(1+r)$ 在 $r=3,10,30,100$ 设节点。
-- **细分箱：** degree 11 个箱、近期采纳 9 个箱，每箱一个参数。
-
-### 3.1 sieve 收敛：非参数形状
+### 1.1 已知机制的审计（论文 5.1 节，表 3）
 """)
 
 code(r"""
+SU = tab("v2m_succ_full").set_index("model").loc["SUCC_FULL"]
+RF = tab("v2x_refit").set_index("variant")
+K = tab("v2m_kernel_full").set_index("model")
+H5 = tab("v2m_h5_shapley"); H5 = H5[(H5.until == "full") & (H5.metric == "conc")].set_index("group")
+BF = tab("v2m_brake_fit")
+audit = pd.DataFrame([
+    dict(mechanism="succession", C1="yes", C2="yes", C3="no", evidence=f"LR {SU.LR:,.0f}; closed-loop top-10 {G.loc['SUCC_FULL', 'top10_mean']:.3f}"),
+    dict(mechanism="organizational ecosystem", C1="no", C2="-", C3="-", evidence=f"coef {BF[(BF.frac == 0.5) & (BF.model == 'org_eco')].b_org_eco.mean():.3f} alone, {BF[(BF.frac == 0.5) & (BF.model == 'both')].b_org_eco.mean():.3f} with succession"),
+    dict(mechanism="drop momentum", C1="yes", C2="no", C3="yes", evidence=f"dLL {RF.loc['no momentum (refit)', 'll'] - RF.loc['SF full (refit)', 'll']:,.0f}; top-10 {G.loc['SF_NOMOM', 'top10_mean']:.3f}"),
+    dict(mechanism="hub premium (FE)", C1="yes", C2="yes", C3="partly", evidence=f"top-10 {G.loc['EST_FE', 'top10_mean']:.3f}, eff {G.loc['EST_FE', 'eff_parents_mean']:,.0f}"),
+    dict(mechanism="demand match / self-supply", C1="yes", C2="yes", C3="no", evidence=f"concentration shares {100 * H5.loc['demand match', 'share']:.1f}% / {100 * H5.loc['self-supply', 'share']:.1f}%"),
+    dict(mechanism="shape of the response (hinge)", C1="yes", C2="yes", C3="yes", evidence=f"dLL +{K.loc['K_HINGE', 'll'] - K.loc['K_LIN', 'll']:,.0f}; top-10 {G.loc['K_HINGE', 'top10_mean']:.3f}"),
+])
+show(audit)
+""")
+
+md(r"""
+**怎么读：**
+- **被取代：** 选择中真实存在，留出集也改善，但闭环中把注意力引向同一批在位者的新版本，加剧集中。
+- **机构生态：** 符号不稳定，没有通过 C1。
+- **去掉动量：** 闭环接近真实，但选择拟合大幅变差，是"用更差的选择拟合换网络拟合"，被 C1、C2 排除。
+- **枢纽 FE：** 改善赢家身份，不改善集中水平。
+- **匹配与自供给：** 不是刹车，匹配对集中的贡献低于它的选择份额。
+- **只有回报曲线的形状三条全过。**
+""")
+
+# =====================================================================================================================
+md(r"""
+## 2. 流行的回报曲线（论文第 6 章）
+
+### 2.1 S 形：sieve 收敛（6.1 节）
+""")
+
+code(r"""
+fig(PFK.fig_kernel)
 N = tab("v2m_shape_np")
-show(N[["model", "frac", "seed", "k", "LR_vs_first", "hold_gain"]].round(3))
-F = N[N.model == "steps_fine"]
-dcols = sorted([c for c in F.columns if c.startswith("b_d_bin")], key=lambda c: int(c.split("_")[-1]))
-rcols = sorted([c for c in F.columns if c.startswith("b_r_bin")], key=lambda c: int(c.split("_")[-1]))
-F50 = F[F.frac == 0.5]
-fig, ax = plt.subplots(1, 2, figsize=(9, 3.2))
-xd = [1] + [int(c.split("_")[-1]) for c in dcols]
-yd = [0] + list(F50[dcols].mean())
-ax[0].plot(xd, yd, "o-", color=C[0], label="fine steps (50% sample)")
-P = tab("v2m_sat_fit"); P = P[(P.model == "base") & (P.frac == 0.5)]
-a = P.log_deg_slope_0.mean()
-xx = np.logspace(0, 4, 50); ax[0].plot(xx, a * np.log(xx), "--", color=GRAY, label=f"linear: {a:.2f} log d")
-ax[0].set_xscale("log"); ax[0].set_xlabel("cumulative adoptions d (lower edge of bin)"); ax[0].set_ylabel("utility relative to d = 1")
-ax[0].legend(frameon=False); ax[0].set_title("Degree", loc="left")
-xr = [0.5] + [int(c.split("_")[-1]) for c in rcols]
-yr = [0] + list(F50[rcols].mean())
-ax[1].plot(xr, yr, "o-", color=C[1], label="fine steps (50% sample)")
-b = P.lrec30_slope_0.mean(); xx = np.logspace(0, 2.6, 50)
-ax[1].plot(xx, b * np.log1p(xx), "--", color=GRAY, label=f"linear: {b:.2f} log(1+r)")
-ax[1].set_xscale("log"); ax[1].set_xlabel("adoptions in the last 30 days r (lower edge; 0 plotted at 0.5)")
-ax[1].legend(frameon=False); ax[1].set_title("Momentum", loc="left")
-plt.tight_layout(); plt.show()
+show(N.groupby(["model", "frac"])[["LR_vs_first", "hold_gain", "k"]].mean().round(3))
+KT = K.loc[["K_LIN", "K_HINGE", "K_HINGE_FE"], ["k", "ll", "hold_gain"] + [f"log_deg_slope_{i}" for i in range(4)] + [f"lrec30_slope_{i}" for i in range(5)]]
+KT["e_takeoff"] = KT.log_deg_slope_0 + KT.lrec30_slope_0
+KT["e_head"] = KT.log_deg_slope_3 + KT[["lrec30_slope_3", "lrec30_slope_4"]].max(axis=1)
+KT["rho"] = KT.e_head / KT.e_takeoff
+show(KT.round(3).T)
 """)
 
 md(r"""
 **怎么读：**
-- 细分箱（44 个参数）与分段线性（33 个参数）的似然和留出集增益几乎相同（50% 样本上相对线性的似然比统计量约 8,400 与 8,600，留出集增益 +0.01 与 +0.04 nats），各档稳定。分段线性已经捕捉到形状。
-- 粗分箱（每个变量 4 个箱）远差于线性：形状需要足够的分辨率。
-- **degree：** 从 1 到 50 个采纳者效用增加约 2.9，从 50 到 1000 只增加约 0.4。线性设定低估了起步阶段，高估了头部。
-- **动量：** 大致随 $\log r$ 增长，前段略凹。饱和主要发生在累积 degree 上。
+- 细分阶梯不设任何形式，分段核与它几乎重合；在子样本上，阶梯相对分段已不再改善拟合，满足 sieve 收敛判据。
+- **全样本：** 分段核比幂律高 8,709 个对数似然单位（多 7 个参数），留出集增益从 6.625 提高到 6.664。
+- **形状：** 分段核 degree 弹性从 0.85（$d<10$）降到 0.13（100–1000）；总弹性从起飞区的 2.02 降到头部最多 0.81，$\rho=0.40$，属于 S 形回报。线性核处处 0.95，$\rho=1$。
+- **枢纽 FE 下：** degree 在 10 以上的斜率约为 0，同一枢纽内部更多的采纳不再增加吸引力。
 
-### 3.2 Box-Cox 曲率：拒绝优先连接
-用 $f_\lambda(d)=(d^\lambda-1)/\lambda$ 替换 $\log d$（$\lambda=0$ 即对数，也就是优先连接；$\lambda<0$ 表示有上界），近期采纳同理，用剖面似然在网格上估计。
+### 2.2 曲率拒绝优先连接：Box-Cox（6.2 节，附录 G）
 """)
 
 code(r"""
-B = tab("v2m_shape_bc")
-B["var"] = B.model.str.split().str[0]; B["lam"] = B.model.str.split("=").str[1].astype(float)
-fig, ax = plt.subplots(1, 2, figsize=(9, 3))
-for i, v in enumerate(["deg", "rec"]):
-    for (f, s), g in B[B["var"] == v].groupby(["frac", "seed"]):
-        g = g.sort_values("lam")
-        ax[i].plot(g.lam, (g.ll - g.ll.max()) / g.n.iloc[0] * 1000, "o-", ms=3, lw=1,
-                   color={0.1: C[3], 0.25: C[1], 0.5: C[0]}[f], alpha=0.8, label=f"{int(f*100)}% s{s}")
-    ax[i].axvline(0, color=GRAY, lw=0.8, ls="--")
-    ax[i].set_xlabel("lambda (" + ("degree" if v == "deg" else "recent adoptions") + ")")
-    ax[i].set_ylabel("log-likelihood minus max, per 1,000 choices")
-ax[0].legend(frameon=False, fontsize=7, ncol=2); plt.tight_layout(); plt.show()
-""")
-
-md(r"""
-**怎么读：** 累积 degree 的似然最优约 $\lambda_d=-0.4$（留出集最优约 −0.2）；$\lambda=0$ 在 50% 样本上比最优差约 3,800 个对数似然单位。近期采纳的最优约 $\lambda_r=-0.2$。两个曲率都小于 0：流行带来的效用有上界，连接核有上界。
-
-### 3.3 排除替代解释
-""")
-
-code(r"""
-R = tab("v2m_shape_rank")
-show(R[["model", "frac", "seed", "LR_vs_first", "hold_gain", "log_deg_slope_0", "log_deg_slope_1", "log_deg_slope_2",
-        "log_deg_slope_3", "b_log_rank", "b_top10_mod", "b_top100_mod"]].round(3))
-K = tab("v2m_shape_conf")
-show(K[["model", "frac", "seed", "LR_vs_first", "hold_gain", "log_deg_slope_0", "log_deg_slope_1", "log_deg_slope_2",
-        "log_deg_slope_3"]].round(3))
+fig(PFK.fig_boxcox)
+BCF = tab("v2m_shape_bc_full"); BCF["var"] = BCF.model.str.split().str[0]; BCF["lam"] = BCF.model.str.split("=").str[1].astype(float)
+for v, g in BCF.groupby("var"):
+    g = g.set_index("lam")
+    print(f"{v}: argmax ll {g.ll.idxmax()}, argmax holdout {g.hold_gain.idxmax()}, ll(best) - ll(lambda=0) = {g.ll.max() - g.ll.loc[0.0]:,.0f}")
+show(tab("v2m_bc_kernel")[["lam_d", "lam_r", "ll", "hold_gain", "alpha", "gamma", "has_deg", "sup_pop_utility", "LR_vs_best"]].round(3))
 """)
 
 md(r"""
 **怎么读：**
-- **排名 vs 数量（有限注意）：** 加入模态内排名、进入前 10、进入前 100 后，似然只小幅改善，留出集没有改善；控制排名后饱和依然存在。开发者对采纳**数量**作出反应，不是对榜单位置。
-- **年龄与被取代：** 加入年龄的分段形式和"被同类新版本取代"特征后，degree 在 100–1000 的斜率从约 0.12 降到约 0，饱和更强。饱和不是"老枢纽被冷落"。
+- **一维剖面（全样本）：** $\lambda_d=-0.4$、$\lambda_r=-0.2$，与 10%、25%、50% 子样本的最优相同。$\lambda=0$（幂律）比最优差 7,650（degree）和 6,319（动量）个对数似然单位。
+- **联合网格：** 最优为 $(-0.2,-0.2)$，流行效用的上界为 13.9。拟合介于两者之间：比幂律高 7,934，比分段核低 775，留出集 6.648。
+- 两个曲率都为负：在 Box-Cox 族内吸引力有上界，是命题 1 精确适用的极限情形。
 
-### 3.4 谁在饱和：按作者类型
+### 2.3 不是排名，不是老化或被取代（6.3 节）
 """)
 
 code(r"""
-T = tab("v2m_shape_type")
-cols = ["log_deg_slope_0", "log_deg_slope_1", "log_deg_slope_2", "log_deg_slope_3", "lrec30_slope_0", "lrec30_slope_4", "b_has_deg"]
-show(T.groupby("model")[cols].mean().round(3).loc[["novice individuals", "experienced individuals", "organizations"]])
+R = tab("v2m_shape_rank"); CF = tab("v2m_shape_conf")
+show(R[R.frac == 0.5].groupby("model")[["LR_vs_first", "hold_gain", "log_deg_slope_2", "log_deg_slope_3", "b_log_rank"]].mean().round(3))
+show(CF[CF.frac == 0.5].groupby("model")[["LR_vs_first", "hold_gain", "log_deg_slope_1", "log_deg_slope_2", "log_deg_slope_3"]].mean().round(3))
 """)
 
 md(r"""
 **怎么读：**
-- 专家（有经验的个人）和机构在 10–100 个采纳者之后几乎不再响应累积 degree；新手个人在高端仍有正斜率（0.44、0.26）。
-- **这与信息瀑布的预测相反**（瀑布理论预测私人信息少的人更早饱和）；它符合私人信息精度不同的社会学习：私人信息越精确，对公共信号的依赖越早停止。专家把流行当作"有没有人用过"的门槛信号，新手把它当作连续的排序。
-- **整体的饱和是构成效应：** 高端的平坦曲线来自专家和机构。由此得到一个可检验的预测：新手比例越高的时期或模态，头部的回报指数越高，集中压力越大（§7.3 检验）。
+- 加入模态内排名和前 10、前 100 的指示变量后，似然只小幅改善，留出集不变；头部斜率约 0.30，仍只有起飞值的三分之一。
+- 加入年龄的分段形式和被取代特征后，100–1000 的斜率从 0.12 降到约 0，饱和更强。
 
-### 3.5 头部：超级明星溢价还是枢纽自身的 ξ
+### 2.4 谁在饱和：按作者类型（6.4 节）
+""")
+
+code(r"""
+fig(PFK.fig_typekernel)
+TY = tab("v2m_shape_type")
+show(TY[TY.frac == 0.5].groupby("model")[[f"log_deg_slope_{i}" for i in range(4)] + ["lrec30_slope_0", "lrec30_slope_4"]].mean().round(2))
+""")
+
+md(r"""
+**怎么读：**
+- 有经验的个人和机构在 10–100 个采纳者之后几乎不再响应累积采纳（100–1000 段斜率为 −0.15 和 −0.08）；新手个人在头部仍有正斜率（0.44 和 0.26）。
+- 这与信息瀑布的预测相反，符合私人信息精度不同的社会学习。由此得到构成预测（第 3.4 节）。
+
+### 2.5 头部：枢纽自身的溢价（6.5 节）
+d≥3000 的区间只有 17 个不同的父模型（占选择的 11.7%），横截面无法识别头部形状。加入 500 个枢纽 FE 后，同一枢纽内部 degree 在 10 以上的斜率约为 0（10–100 段 0.01，100–1000 段 −0.16，1000–3000 段 0.02），近期动量在头部约 0.30。
 """)
 
 code(r"""
 show(tab("v2m_top_desc"))
-TP = tab("v2m_top")
-H = TP[TP.model.str.startswith("hinge")]
-show(H.groupby("model")[[c for c in H.columns if "slope" in c or "kappa" in c]].mean().round(3))
-S = TP[TP.model.str.startswith("steps")]
-show(S.groupby("model")[[c for c in S.columns if c.startswith("b_d_bin")]].mean().round(3))
-""")
-
-md(r"""
-**怎么读：**
-- d≥3000 的区间只有 17 个不同的父模型（≥10000 只有 4 个），这一段的"曲线"无法从横截面识别。
-- 不含 FE 时，d≥3000 有一个额外跳升；加入枢纽 FE 后消失。跳升是这几个超级枢纽自身的吸引力（ξ），不是"越流行越受欢迎"。
-- **用同一枢纽随时间的变化识别（含 FE）：** 累积 degree 在 10 以上的斜率约为 0（10–100：≈0；100–1000：约 −0.17；1000–3000：≈0），只有近期动量仍有约 0.3 的斜率。
-- **结论：** 头部是明确的报酬递减；超级枢纽的身份与头部集中的水平由少数模型的持久溢价决定（§6）。主设定因此把 d≥1000 合为一段，不估计无法识别的最顶端形状。
-
-### 3.6 全量估计（主设定）
-全样本（117,509 次训练首次采纳）估计的三个连接核。分段 = 节点 d=10、100、1000 与 r=3、10、30、100。
-""")
-
-code(r"""
-KF = tab("v2m_kernel_full")
-show(KF[["model", "n", "ll", "hold_gain", "log_deg_slope_0", "log_deg_slope_1", "log_deg_slope_2", "log_deg_slope_3",
-         "lrec30_slope_0", "lrec30_slope_1", "lrec30_slope_2", "lrec30_slope_3", "lrec30_slope_4"]].round(3))
-""")
-
-md(r"""
-**怎么读（全量）：**
-- **分段设定的形状与小样本一致：** degree 斜率 0.85、0.35、0.13、0.19（d<10、10–100、100–1000、>1000）；近期采纳斜率 1.17、0.47、0.78、0.62、0.50。
-- **拟合：** 相对线性设定，对数似然提高约 8,700（33 对 26 个参数），留出集增益从 6.625 提高到 6.664 nats。
-- **加入枢纽 FE 后：** degree 在 10 以上的斜率约为 0（0.01、−0.15、0.04），近期采纳的头部斜率 0.32。头部的报酬递减在同一枢纽内部同样成立。
+TP = tab("v2m_top"); show(TP[TP.frac == 0.5].groupby("model")[[c for c in TP.columns if "slope" in c]].mean().round(3))
 """)
 
 # =====================================================================================================================
 md(r"""
-## 4. 从回报曲线到市场结构
+## 3. 从回报曲线到市场结构（论文第 7 章）
 
-### 4.1 直觉：回报弹性随规模递减，后来者追得上
-定义**局部回报弹性**
-
-$$e(d,r)=\frac{\partial f}{\partial\log d}+\frac{\partial g}{\partial\log r},$$
-
-即一个模型的采纳增加 1% 时，它的吸引力增加约 $e$%。
-- **幂律核：** $e$ 处处相同。大模型与小模型按同一比例滚雪球，后来者没有相对优势；在不断有新模型进入的市场里，先到者的份额得以维持甚至扩大。
-- **S 形核：** 小模型的 $e$ 高（起飞），大模型的 $e$ 低（饱和）。小模型的相对增长更快，份额收敛；新模型持续进入，头部份额被稀释。
-- **类比：** 增长理论中，边际报酬递减带来收敛（Solow），常数报酬没有收敛（AK）。
-- **一个简单的上界：** 若核有上界 $A\le\bar A$，且被使用过的模型的核不低于 $a>0$，则任一模型在采纳流中的份额不超过 $\bar A/(\bar A+(N_t-1)a)$。随着被使用的模型数 $N_t$ 增长，头部份额必然下降。S 形核的饱和正是这种有界性。
-- **与广义 Pólya 罐子的关系：** 经典结论（Hill, Lane & Sudderth 1980；Arthur 1989，引用前核对）按单一指数给出渐近区间：报酬递增则锁定，递减则共存。这里**不**用它的 κ=1 阈值作预测。相图（§4.5）显示：
-  - 分段核在头部弹性超过 1（c=1.5，头部 $e\approx1.04$）时仍随时间分散；
-  - 线性核在 $e\approx0.8$ 时仍随时间集中。
-
-  决定方向的是弹性**随规模的变化**，不是弹性的水平。
-- **论文中的写法：** 一段直觉加类比，证据是相图，不写成定理。
-
-### 4.2 估计出的局部回报弹性
+### 3.1 闭环验证（7.1 节）
 """)
 
 code(r"""
-def kappa_row(lbl, deg, rec):
-    return dict(spec=lbl, deg_slope=deg, rec_slope=rec, kappa=deg + rec)
-P = tab("v2m_sat_fit"); P = P[P.frac == 0.5]
-base = P[P.model == "base"]; spl = P[P.model == "spline"]
-TPh = TP[(TP.model == "hinge + hub FE") & (TP.frac == 0.5)]
-rows = [kappa_row("linear (everywhere)", base.log_deg_slope_0.mean(), base.lrec30_slope_0.mean()),
-        kappa_row("hinge, takeoff (d < 10, r < 3)", spl.log_deg_slope_0.mean(), spl.lrec30_slope_0.mean()),
-        kappa_row("hinge, top (d > 1000, r > 100)", spl.log_deg_slope_3.mean(), spl.lrec30_slope_4.mean()),
-        kappa_row("hinge + hub FE, top (d 1000-3000, r > 100)", TPh["deg_slope_1000-3000"].mean(), TPh.rec_slope_top.mean())]
-show(pd.DataFrame(rows).round(2))
+show(G.loc[["K_LIN", "K_HINGE", "K_BC", "K_HINGE_FE", "REAL"], ["top10_mean", "top10_std", "eff_parents_mean", "gini_mean", "tail_alpha_mean", "turnover_mean", "n_parents_mean", "n_seeds"]].round(3))
 """)
 
 md(r"""
-**怎么读**（上表为 50% 样本；全量估计给出相同结论）：
-
-| 设定（全样本） | 起飞阶段 $e$（d<10, r<3） | 头部 $e$（d>1000, r>100） |
-|---|---|---|
-| 线性 | 0.34 + 0.61 = 0.95 | 0.95 |
-| 分段 | 0.85 + 1.17 = 2.02 | 0.19 + 0.50 = 0.69 |
-| 分段 + 枢纽 FE | 0.62 + 0.89 = 1.51 | 0.04 + 0.32 = 0.36 |
-
-- **线性设定：** $e$ 处处约 0.95，没有起飞与饱和之分。
-- **灵活设定：** 起飞阶段 $e$ 约 1.5–2，头部约 0.4–0.7；弹性随规模下降为原来的 1/3 左右。
-- **真实的回报曲线是 S 形：** 能否起飞高度自我强化，起飞之后报酬递减。
-
-### 4.3 这个框架统一解释了此前的零散发现
-
-| 现象 | 解释 |
-|---|---|
-| 线性模型在闭环中过度集中，且集中随时间上升 | 弹性处处相同，先到者的滚雪球不被后来者追上；相图显示在估计值 ±10% 内都是如此（§4.5） |
-| 真实市场越长越分散 | 头部弹性远低于起飞阶段，后来者追得上，加上新模型持续进入 |
-| 流行占选择的 92%，市场却不失控 | 流行的作用集中在"起飞"，而不是"统治" |
-| 专家早饱和、新手持续跟随；新手比例越高越集中 | 整体曲线是各类作者曲线的混合；新手越多，头部弹性越高（§3.4、§7.3） |
-
-### 4.4 闭环验证（全量：全样本估计、生长到全期、5 个种子）
-""")
-
-code(r"""
-GR = tab("v2_grow")
-show(GR[GR.network.isin(["K_LIN", "K_HINGE", "K_HINGE_FE", "EST", "EST_FE", "REAL"])][
-    ["network", "top10_mean", "top10_std", "eff_parents_mean", "gini_mean", "tail_alpha_mean", "turnover_mean",
-     "n_parents_mean", "n_seeds"]].round(3))
-""")
-
-md(r"""
-**怎么读（全量，5 个种子）：** `K_LIN` 与此前的 `EST` 完全相同（同一组系数，作为一致性检查）。
-
-| 指标 | 真实 | 线性 | 分段 | 分段 + 枢纽 FE |
-|---|---|---|---|---|
-| top-10 份额 | 0.219 | 0.395 | **0.233**（SD 0.055） | 0.302（SD 0.007） |
-| 有效父模型数 | 837 | 509 | **761** | 550 |
-| Gini | 0.854 | 0.833 | **0.860** | 0.848 |
-| 尾指数 | 1.66 | 2.08 | 1.75 | **1.65** |
-| 季度更替率 | 0.48 | 0.50 | **0.49** | 0.39 |
-| 用到的父模型数 | 15,420 | 12,690 | 13,200 | **16,480** |
-
-- **分段设定在全期复现了真实网络：** 头部集中、有效父模型数、Gini、更替率都与真实非常接近；线性设定的过度集中（0.395）消失。这满足 §2.3 的三条标准：从选择估计、改善样本外拟合、缩小闭环差距。
-- **种子间的波动没有变小**（top-10 的 SD 0.055 对 0.049），但赢家身份的不可预测性降低了（§6）。
-- **加入枢纽 FE 后，头部反而偏集中**（0.30）：FE 把真实的超级枢纽钉在头部。它改善的是赢家身份和机构层面的稳定性（§6），而不是集中的水平。
-- **分工：** 回报曲线决定市场结构（集中水平、分布形状、时间方向）；少数枢纽的持久溢价决定谁在头部。
-""")
-
-md(r"""
-### 4.5 相图：形状决定方向，尺度决定水平
-**问题：** 线性设定的过度集中，会不会只是流行系数的**大小**估错了？如果是，把线性核缩小一点就应该能复现真实网络。
-
-**做法：**
-- 把线性核与分段核的全部连接核系数（是否已有采纳、累积 degree、近 30 天采纳、分段项）乘以同一个系数 $c$，其余系数不变；
-- $c$ 取 0.70、0.85、0.95、1.00、1.05、1.10、1.20、1.35、1.50；线性核的弹性为 $0.949c$，在 $c\approx1.05$ 时等于 1；
-- 每个网络在闭环中生长到全期，3 个种子；记录每个季度末的累积 top-10 份额。
-
-小规模阶段（截止 2024-03、2024-09，2 个种子）与全期的规律一致。
-""")
-
-code(r"""
-PH = tab("v2m_phase"); TR = tab("v2m_phase_traj")
-real = TR[TR.kernel == "REAL"].set_index("quarter").top10
-q = list(real.index)
-cs = sorted(PH.c.dropna().unique())
-blues = plt.cm.Blues(np.linspace(0.3, 1.0, len(cs)))
-fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
-for ax, k, ttl in zip(axes, ["LIN", "HINGE"], ["linear (power-law) kernel", "hinge (S-shaped) kernel"]):
-    M = TR[TR.kernel == k].groupby(["c", "quarter"]).top10.mean()
-    for col, c in zip(blues, cs):
-        y = M.loc[c].reindex(q)
-        ax.plot(range(len(q)), y, color=col, lw=2.6 if c == 1.0 else 1.2, label=f"c = {c:.2f}")
-    ax.plot(range(len(q)), real, color=C[1], lw=2.4, ls="--", label="real")
-    ax.set_xticks(range(0, len(q), 2)); ax.set_xticklabels(q[::2], rotation=45, fontsize=7)
-    ax.set_title(ttl); ax.set_ylim(0, 0.9)
-axes[0].set_ylabel("cumulative top-10 share")
-axes[1].legend(fontsize=7, ncol=2, frameon=False, loc="upper left")
-plt.tight_layout(); plt.show()
-
-F = PH[PH.until == "full"]
-fig, axes = plt.subplots(1, 2, figsize=(10, 3.2))
-for k, col, lbl in [("LIN", C[0], "linear"), ("HINGE", C[2], "hinge")]:
-    A = PH[PH.kernel == k].pivot_table(index="c", columns="until", values="top10")
-    axes[0].plot(A.index, A["full"], "o-", color=col, lw=2, ms=4, label=lbl)
-    axes[1].plot(A.index, A["full"] - A["2024-09"], "o-", color=col, lw=2, ms=4, label=lbl)
-R = PH[PH.kernel == "REAL"].set_index("until").top10
-axes[0].axhline(R["full"], color=GRAY, ls="--", lw=1.2, label="real")
-axes[1].axhline(R["full"] - R["2024-09"], color=GRAY, ls="--", lw=1.2, label="real")
-axes[1].axhline(0, color="black", lw=0.6)
-axes[0].set_title("level: top-10 share at the end"); axes[1].set_title("direction: change from 2024-09 to the end")
-for ax in axes:
-    ax.set_xlabel("kernel scale c"); ax.axvline(1.0, color=GRAY, lw=0.6)
-axes[0].legend(frameon=False, fontsize=8)
-plt.tight_layout(); plt.show()
-
-show(F[["kernel", "c", "top10", "top10_sd", "eff_parents", "gini", "tail_alpha", "turnover"]].round(3))
-""")
-
-md(r"""
-**结果（全期，3 个种子；"变化" = 全期减去截止 2024-09）：**
-
-| c | 线性：终点 top-10 | 线性：变化 | 分段：终点 top-10 | 分段：变化 |
-|---|---|---|---|---|
-| 0.85 | 0.116 | +0.013 | 0.102 | −0.022 |
-| 0.95 | 0.287 | +0.017 | 0.157 | −0.053 |
-| **1.00** | **0.382** | **+0.019** | **0.199** | **−0.050** |
-| 1.05 | 0.382 | +0.007 | 0.255 | −0.104 |
-| 1.10 | 0.499 | −0.059 | 0.298 | −0.081 |
-| 1.20 | 0.546 | −0.103 | 0.417 | −0.138 |
-| 1.50 | 0.673 | −0.128 | 0.575 | −0.160 |
-| 真实 | 0.219 | −0.065 | | |
-
 **怎么读：**
-1. **水平对尺度极其敏感，两种核都一样。** $c$ 每变化约 5%，终点 top-10 通常变化 20–50%；线性核在弹性 = 1 处（$c\approx1.05$）没有拐点。所以"临界点"的说法放弃；单一时点的集中水平不能用来检验模型。
-2. **分段核在每一个尺度、每一个时间窗口都随时间分散或持平**（唯一的持平是 $c=0.95$ 的前一个窗口，+0.0004）。 线性核在估计值 ±10% 的范围内（$c$ = 0.85–1.05）随时间集中；只有尺度放大到 $c\ge1.1$，头部份额接近饱和（终点 top-10 0.5–0.67，是真实值的 2.3–3 倍）之后，才在后期下降。
-3. **在同一尺度下，分段核总比线性核分散得更快**：9 个尺度、两个时间窗口无一例外。
-4. **任何缩放后的线性核都复现不了真实轨迹：**
-   - 要随时间分散，需要 $c\ge1.1$，但那时水平是真实值的 2 倍以上；
-   - 要匹配有效父模型数（837），需要 $c\approx0.97$，但那时 top-10 约 0.33，尾指数约 2.1（真实 1.66），并且仍在变集中。
-5. **分段核不需要重新校准**（$c=1$ 即 §4.4 的 `K_HINGE`；这里 3 个种子的终点 top-10 均值 0.20，§4.4 的 5 个种子为 0.23，SD 0.055，差别在种子波动之内）： $c=1$ 时，有效父模型数 839（真实 837）、Gini 0.858（0.854）、尾指数 1.74（1.66）、更替率 0.52（0.48）、终点 top-10 0.20（0.22），2024Q1 到 2025Q3 的变化 −0.09（真实 −0.11）。
-6. **局限：**
-   - 所有设定都低估 2023 年的集中（真实 0.35–0.53，$c=1$ 的两种核约 0.14–0.28）。早期市场被少数超级基座主导，回报曲线生成不了这一段，它对应 §6 的枢纽溢价 ξ。
-   - 2025Q1 所有网络同时下降，来自那一季大量新模型进入（真实网络也同步下降），不是核的性质。
+- 分段核在不参照任何网络结果的情况下复现了真实网络：top-10 0.233，有效父模型 761，Gini 0.860，尾指数 1.75，更替率 0.49。满足 C1–C3。
+- **有界的 Box-Cox 核同样复现：** top-10 0.203、有效父模型 761、Gini 0.860、尾指数 1.72，从 2024Q1 到期末下降 0.087（真实下降 0.107）。一个有界、一个无界的弹性递减函数族生成同样的市场；常弹性的幂律则不行。
+- 枢纽 FE 把真实的超级枢纽钉在头部（top-10 0.30），改善的是赢家身份与尾部，不是集中水平。
 
-**结论：** 回报曲线的形状决定市场随时间集中还是分散；尺度只决定水平。这正面回答了"差距是不是只是系数大小估错了"：不是，是形状。
-""")
-
-# =====================================================================================================================
-md(r"""
-## 5. 选择的构成（原第 5 章）在新叙事中的位置
-原第 5 章的结果全部保留，但角色改变：它们是"流行是什么、不是什么"的基础，新叙事在此之上回答"流行的回报是什么形状"。
-- **5.1 主分解**（流行 91.6%）：引出谜题的事实一。
-- **5.2 流行不是隐藏的质量**（FE 上界、外部质量、同权重副本）：保留。同权重副本中只有动量起作用，与"累积 degree 在头部不起作用"（§3.5）相互印证。
-- **5.3 流行的构成：** 压缩为一段。"累积优势只占四分之一"被 §3 的形状结果取代并加强：累积采纳的作用集中在前 10 个采纳者。
-- **5.4 适合份额小不是假象**（一个问题加三个质疑）：保留。
-- **5.5 谁跟随流行：** 与 §3.4 的类型曲线合并。
-
-## 6. 赢家：结构可预测，身份只有部分可预测
-- **ξ 的持久性：** 训练期前后两半分别估计的枢纽 FE，校正估计噪声后相关约 0.62，各档稳定（`v2m_xi`）。赢家溢价中等程度持久。
-- **重演历史（全量）：**
-
-  | 设定 | 与真实 top-10 的重合 | 各世界之间 top-10 的重合 | 不可预测性 U | 机构 top-10 季度更替率（真实 0.24） |
-  |---|---|---|---|---|
-  | 线性 | 0% | 9% | 4.1×10⁻⁷ | 0.35 |
-  | 分段 | 14% | 14% | 1.2×10⁻⁷ | 0.40 |
-  | 分段 + 枢纽 FE | 70% | 75% | 1.0×10⁻⁸ | **0.27** |
-
-  - 分段设定的不可预测性约为线性的 1/3.4。但相图中同一尺度下两种核的 U 相近，差别主要来自线性设定更集中（份额方差随份额水平上升），所以不把 U 当作形状的证据。仅凭回报曲线预测不了谁胜出。
-  - 加入枢纽 FE 后，赢家身份与机构层面的稳定性都接近真实。
-  - 注意这部分是循环的：FE 枢纽按真实 degree 选出。
-- **叙事位置：** 报酬递增的起飞阶段带来路径依赖（谁起飞有偶然性）；头部的统治地位来自持久的身份溢价，而不是滚雪球。数据区分不了这个溢价是天生的，还是早期运气固化成的声誉，正文要坦白这一点。
+### 3.2 相图：形状决定方向，尺度决定水平（7.2 节）
 """)
 
 code(r"""
-show(tab("v2m_xi").round(3))
-show(tab("v2m_rerun")[["network", "worlds", "overlap_real_top10", "overlap_between_worlds"]].round(3))
+fig(PFK.fig_phase)
+fig(PFK.fig_phase_sum)
+PH = tab("v2m_phase")
+P = PH[PH.kernel != "REAL"].pivot_table(index=["kernel", "c"], columns="until", values="top10")
+P["change 2024-09 -> end"] = P["full"] - P["2024-09"]
+show(P.round(3))
+show(PH[PH.kernel == "REAL"][["until", "top10", "eff_parents", "gini", "tail_alpha"]].round(3))
 """)
 
-# =====================================================================================================================
 md(r"""
-## 7. 三项全量实验（分段设定）
-
-### 7.1 网络层面 Shapley：匹配并不放大集中
-**做法：**
-- 在加入分段流行项（hinge）的五组模型上，把 32 个组合子集逐一重新估计；
-- 每个子集模型在闭环中全期生长，各 5 个种子，共 160 次生长；
-- 子集的值 = 其网络的集中度减去均匀连接网络的集中度；
-- 两个口径：$-\log$（有效父模型数）为主，top-10 份额为辅；
-- 每个种子单独算一次 Shapley 份额，再报告种子间的均值与 SD。所有子集共用同一随机数，差分的噪声因此较小。
-
-**结果：**
-
-| 组 | 似然份额 | 集中份额：$-\log$ 有效父模型（均值 ± 种子 SD） | 集中份额：top-10 |
-|---|---|---|---|
-| 流行 | 91.7% | 94.7% ± 2.6% | 89.8% ± 14.6% |
-| 需求匹配 | 5.1% | **2.8% ± 1.3%** | 8.8% ± 5.8% |
-| 自供给 | 2.9% | 3.0% ± 0.9% | 3.7% ± 3.4% |
-| 通用质量 | 0.0% | −0.6% | −2.5% |
-| 习惯 | 0.3% | 0.1% | 0.2% |
-
 **怎么读：**
-- **主口径（有效父模型）：** 匹配的集中份额（2.8%）显著小于它的选择份额（5.1%；种子 SD 1.3%，5 个种子的标准误约 0.6%）。
-- **top-10 口径：** 份额约 9%，但种子 SD 5.8%，与 5.1% 区分不开。
-- **两两比较：**
-  - 只用流行：top-10 0.180，有效父模型 1,235；
-  - 流行 + 匹配：top-10 0.168，有效父模型 1,167。
+- **结论 1：** 两种核的终点水平都随 $c$ 平滑而陡峭地上升（在 0.85–1.20 之间，对 $c$ 的弹性约为 4–5）；线性核在弹性 $=1$（$c\approx1.05$）处没有拐点。单一时点的集中水平不能用来检验模型。
+- **结论 2：** 分段核在每个尺度、每个时间窗口都分散或持平；线性核在 $c=0.85$–1.05 随时间集中，只有 $c\ge1.10$、头部已接近饱和（水平为真实的 2.3 倍以上）时才在后期下降。同一尺度下，分段核总是分散得更快。
+- **结论 3：** 幂律的形状类中没有成员同时匹配水平和方向。要匹配有效父模型数需要 $c\approx0.98$，此时 top-10 约 0.34、尾指数约 2.1、份额仍在上升。
+- **局限：** 所有设定都低估 2023 年的集中（真实 0.35–0.53，模型约 0.14–0.28）。
 
-  top-10 降了，有效父模型略减（即略更集中），没有一致的方向。
-- **线性设定下的"匹配约为其选择份额 2 倍"只在 top-10 口径上成立：** 线性设定下的主口径份额是 4.9%，与选择份额相当。换成分段设定后结论也没有变成"放大"。
-- **结论：** "加入匹配后反而比纯流行更集中"不是稳健的事实，不进正文主结果。正文可以说"匹配对集中的贡献与它在选择中的份额相当或更小"。
-- **一个新事实：**
-  - 分段设定下，只用流行时网络**集中不足**（top-10 0.180，真实 0.219；有效父模型 1,235，真实 837）；
-  - 完整模型才到真实水平（0.233 / 761）；
-  - 在线性设定下则相反，只用流行时已经过度集中（0.266）。
-  - 也就是说，回报曲线校正之后，次要机制（匹配、自供给）是把集中从"不足"补到"真实"的那一部分。不过它们的份额小、种子噪声大，只宜写成一句话。
-- **赢家身份：** 匹配降低了与真实 top-10 的重合（Shapley −0.05），自供给提高了重合（+0.05）。匹配把注意力引向与需求对口的模型，而不是真实的头部。
-
-### 7.2 平台反事实在闭环中重做
-**设定：**
-- 以分段设定为基准，5 个种子，每个变体与同种子的基准比较；
-- **MATCH2：** 匹配权重 ×2；
-- **BOOST：** 采纳数 < 10 且发布不到 90 天的候选效用 +0.5，即给起飞区的新模型最初的曝光；
-- **DEMOTE：** 采纳数 ≥ 1,000 的候选效用 −0.5，即压低头部；
-- **CAP：** 展示的计数封顶，degree 封顶在 100，近 30 天采纳封顶在 30。
-
-**结果（变化量，均值 ± 种子 SD）：**
-
-| 变体 | Δ top-10 | Δ log 有效父模型 | Δ 留存（百分点） | 终点 top-10 |
-|---|---|---|---|---|
-| MATCH2 | −0.040 ± 0.083 | +0.12 ± 0.27 | **+0.55 ± 0.10** | 0.19 |
-| BOOST | −0.039 ± 0.062 | **+0.44 ± 0.26** | +0.01 | 0.19 |
-| DEMOTE | **−0.070 ± 0.012** | **+0.35 ± 0.05** | +0.02 | 0.16 |
-| CAP | **−0.167 ± 0.050** | **+1.08 ± 0.18** | +0.02 | 0.07 |
-
-（基准 top-10 0.233，真实 0.219。）
-
-**怎么读：**
-- **MATCH2：**
-  - 留存提高 0.55 个百分点，在种子间稳定；
-  - 集中的变化在种子噪声之内，方向偏向分散。
-  - 原第 7 章"匹配推荐提高留存而不加剧集中"的结论在闭环中仍然成立，而且现在是长期结论，不只是一步之内的结论。这是第 7 章可以直接使用的实用结论。
-- **BOOST 与 DEMOTE：**
-  - 二者都使市场分散，有效父模型分别增加约 55% 和 42%；
-  - BOOST 的效果更大，但噪声也大（它改变的是谁起飞，路径依赖更强）；
-  - DEMOTE 作用在 κ < 1 的头部，效果小而稳定。
-  - 这与"杠杆在起飞区更大"的方向一致，但 5 个种子不足以把两者区分开，正文只能写成"一致"，不能写成"证实"。
-- **CAP：** 效果远大于其他变体，top-10 降到 0.07，远低于真实。
-  - 封顶同时去掉了 degree 和近期动量在高端的作用；
-  - 估计的高端斜率虽小（0.13–0.19），整个头部却靠它和动量维持。
-  - 含义：头部的地位依赖展示出的计数本身，隐藏计数的平台设计会显著改变市场结构。
-  - 但这是一个远离数据范围的外推，只宜作为讨论。
-- **留存与集中的权衡：** 只有 MATCH2 提高留存；三个"反集中"干预都不改变留存。对平台而言，分散市场与提高留存是两个独立的杠杆。
-
-### 7.3 构成预测：新手比例越高，集中越高
-**做法：**
-- 以"模态 × 季度"和"模态 × 月"为格子，只用首次采纳，保留选择数 ≥ 30 的格子；
-- 因变量是格子内被选父模型的集中度：无偏 HHI、最热门父模型的份额、每次选择对应的不同父模型数；
-- 自变量是新手个人作者的比例；
-- 控制格子大小的对数、模态 FE 和时期 FE，按格子大小加权，HC1 标准误。
-
-**结果：**
-
-| 格子 | 因变量 | 格子数 | 新手比例的系数 | SE | 因变量均值 |
-|---|---|---|---|---|---|
-| 季度 | HHI | 60 | 0.54 | 0.07 | 0.076 |
-| 季度 | top-1 份额 | 60 | 0.71 | 0.08 | 0.162 |
-| 月 | HHI | 146 | 0.57 | 0.06 | 0.082 |
-| 月 | top-1 份额 | 146 | 0.72 | 0.07 | 0.169 |
-| 季度 / 月 | 不同父模型数 / 选择 | — | 0.13 / 0.06 | 0.05 / 0.05 | — |
-
-**怎么读：**
-- 新手比例提高 1 个标准差（约 0.17），HHI 增加约 0.09，超过其均值；最热门父模型的份额增加约 0.12。
-- 这个方向与"新手的回报曲线在头部不饱和"一致（§3.4），预测得到支持。
-- **头部更集中，长尾却更宽：** 每次选择对应的不同父模型数也略增（季度显著，月度不显著）。新手同时追逐最热门的模型，又分散在长尾上，两头都比专家多。
-- **局限：**
-  - 这是格子层面的相关，区分不了"同一曲线、不同需求"（新手的任务本来就集中在少数基座）与"不同曲线"；
-  - 区分二者要靠 §3.4 的个体层面曲线，本节只作为与之一致的宏观证据。
-  - 格子数少（季度 60 个），正文写成一段加一张小表。
-
-### 7.4 已有探索结果的去留
-
-| 结果 | 去向 | 理由 |
-|---|---|---|
-| 网络对比（回放 vs 闭环，SF / QF / EST / REAL） | **正文**，引出谜题 | 谜题的事实三 |
-| 一步预测与闭环生长的区分、三条标准 | **正文方法节** | 新叙事的方法论支点 |
-| 回报曲线（sieve、Box-Cox、排名、混淆） | **正文核心** | 主结果 |
-| 按作者类型的曲线 | **正文** | 机制异质性，提出可检验预测 |
-| 构成预测（新手比例 ↔ 集中，§7.3） | **正文**一段 + 小表 | 宏观层面与个体曲线一致 |
-| 头部与 FE | 正文一段 + 附录表 | 说明主设定为何合并最顶端 |
-| 弹性递减的直觉 + 相图（§4.1、§4.5） | **正文核心** | 形状决定方向、尺度决定水平；"临界点"说法放弃 |
-| 网络层面 Shapley（§7.1） | 正文一句 + 附录表 | 匹配不放大集中；作为"新构造"保留在方法中，结论是否定性的 |
-| 被取代（同类新版本） | 附录或一段 | 选择层面真实存在，但在闭环中加剧集中，不是刹车 |
-| 机构生态继承 | 删除 | 各档符号不一致 |
-| 支撑范围检查 | 附录 | 说明闭环把累积 degree 推出数据范围约 10% |
-| 平台反事实（闭环，§7.2） | **第 8 章** | MATCH2 提高留存而不加剧集中；BOOST / DEMOTE 分散市场；CAP 作讨论 |
-| 重演历史、ξ 持久性 | 正文一小节（§6） | 赢家的可预测性 |
+### 3.3 理论与数据：漂移与流量弹性（7.2 节）
 """)
 
 code(r"""
-show(tab("v2m_h5_shapley").query("metric in ['conc', 'top10']").round(4))
-show(tab("v2m_platform_closed").round(4))
+fig(PFK.fig_flowstock)
+fig(PFK.fig_eta)
+E = tab("v2m_eta")
+show(E.groupby(["kernel", "c"], dropna=False).agg(eta=("eta", "mean"), sd=("eta", "std"), se=("se", "mean")).round(3))
+X = tab("v2m_eta_trend")
+print("sign of 1 - eta predicts the direction in", int(((X.eta < 1) == (X.trend < 0)).sum()), "of", len(X), "networks; corr =", round(np.corrcoef(X.eta, X.trend)[0, 1], 3))
+""")
+
+md(r"""
+**怎么读：**
+- **漂移（引理 3）：** 从 2024Q1 起共 7 个季度，季度初前 10 名的流量份额减存量份额，在真实网络和分段核闭环中 7/7 为负，线性核闭环中只有 1/7 为负（2025Q1 大量新模型进入那一季）。
+- **方向命题（命题 3）：** 真实网络 $\hat\eta=0.82$（SE 0.04），分段核与 Box-Cox 闭环约 0.89，线性闭环约 1.08。20 个网络中 17 个的方向与 $1-\hat\eta$ 的符号一致，相关系数 0.93；例外是 $c\le0.85$ 的近乎均匀市场，变化不超过 0.025。
+- **未解决的部分：** 连接核到 $\eta$ 的映射没有解析式。线性核本身的弹性 0.95 与闭环中的流量弹性 1.08 不同：流量还叠加了动量、重复选择、老化和其他依赖状态的特征。论文把这一点写进了局限。
+
+### 3.4 构成：新手越多，集中越高（7.3 节）
+""")
+
+code(r"""
 show(tab("v2m_novice").round(4))
 """)
 
 md(r"""
-## 8. 风险与待做
-1. **全量闭环验证**（§4.4）：已完成，分段设定在全期复现了真实网络。
-2. **网络层面 Shapley（分段设定）**：已完成（§7.1），"匹配放大集中"不成立。
-3. **平台反事实（闭环）**：已完成（§7.2）。"杠杆与局部 κ 成正比"的方向一致，但未被区分开；若要写成结论，需要更多种子（例如 BOOST 与 DEMOTE 各 20 个种子），此项须先经用户同意。
-4. **构成预测**：已完成（§7.3），方向得到支持，但只是格子层面的相关。
-5. **机构层面的稳定性：** 真实的机构 top-10 季度更替率约 0.24；分段设定约 0.40，加入枢纽 FE 后 0.27。机构稳定性主要来自持久溢价，而不是回报曲线。
-6. **κ=1 阈值已放弃**（§4.5）：正文用"弹性随规模递减 → 后来者追得上"的直觉，证据是相图，不写成定理。
-8. **早期集中被低估：** 所有设定都低估 2023 年的头部集中（§4.5），正文如实说明，并归于枢纽溢价 ξ（§6）。
-7. **文献：** 网络科学中连接核的非参数估计（Jeong, Néda & Barabási 2003；Pham, Sheridan & Shimodaira 2015 的 PAFit；Krapivsky, Redner & Leyvraz 2000 关于核形状与网络形态的结果），以及离散选择的网络形成（Overgoor, Benson & Ugander 2019），引用前逐一核对。
+**怎么读：** 新手比例提高 1 个标准差（约 0.17–0.18），HHI 增加约 0.10，超过其均值 0.076；最热门父模型的份额也上升；每次选择的不同父模型数略增，新手同时追逐头部又分散在长尾。这是格子层面的相关，按类型的个体曲线（2.4 节）是主要证据。
 
-## 9. 新的论文结构
-完整大纲见 `notebooks/summary_narrative_pivot.md` 第 6 节（以该文件为准）。要点：
-1. **引言：** 三个事实与谜题；答案是"形状决定方向，尺度决定水平"。
-2. **相关文献**；3. **场景与数据**；4. **模型与估计**（连接核；一步预测与闭环；三条标准）。
-5. **选择由什么驱动**（原第 5 章压缩）。
-6. **谜题：闭环中的过度集中**（网络对比；已知机制审计表）。短章，也可以并入引言和第 4 章。
-7. **流行的回报曲线**（§3）。
-8. **从回报曲线到市场结构**（弹性递减的直觉；闭环验证；相图作为中心图；新手构成；赢家）。
-9. **平台含义与讨论**（§7.2）；10. **结论**。
+### 3.5 赢家：结构可预测，身份只有部分可预测（7.4 节）
+""")
 
-## 10. 审稿人可能的追问
+code(r"""
+show(tab("v2m_rerun").set_index("network").loc[["K_LIN", "K_HINGE", "K_HINGE_FE", "SF", "EST_FE"], ["overlap_real_top10", "overlap_between_worlds", "unpredictability_U", "U_top100"]])
+show(tab("v2m_xi").round(3))
+""")
 
+md(r"""
+**怎么读：**
+- 线性核从不把真实的 top-10 放进自己的 top-10（0%），各种子之间的 top-10 重合 9%。
+- 分段核降低了不可预测性 $U$，但只恢复 14% 的真实赢家。
+- 加入枢纽 FE 后恢复 70%，种子间重合 75%。这部分有循环性，因为枢纽按真实 degree 选出。
+- 枢纽溢价中等程度持久：前后两半分别估计的 FE，噪声校正后的相关约 0.62。
+- **分工：** 回报曲线决定市场结构，少数模型的持久溢价决定谁在头部。
+""")
+
+# =====================================================================================================================
+md(r"""
+## 4. 平台干预（论文第 8 章）
+""")
+
+code(r"""
+show(tab("v2m_platform_closed").round(4))
+""")
+
+md(r"""
+**怎么读：**
+- **匹配权重 ×2：** 留存提高 0.55 个百分点（SD 0.10），集中的变化在种子噪声之内。按需求推荐能留住开发者而不加剧集中，并且这是闭环中的长期结论。
+- **冷启动曝光、压低头部：** 有效父模型分别增加约 55% 和 42%，留存不变。前者作用在弹性最高的起飞区，效果更大也更不稳定；后者小而稳定。5 个种子区分不开两者的杠杆。
+- **展示计数封顶：** top-10 降到 0.07，远低于真实。这是远离数据范围的外推，只作讨论。
+- **结论：** 分散市场与留住开发者是两个独立的杠杆。
+""")
+
+# =====================================================================================================================
+md(r"""
+## 5. 附录结果
+
+### 5.1 网络层面 Shapley（附录 G.1）
+""")
+
+code(r"""
+show(tab("v2m_h5_shapley").query("until == 'full' and metric in ['conc', 'top10']").round(4))
+import itertools, math
+d = tab("v2m_h5_nets"); d["bits"] = d.bits.astype(str).str.zfill(5); d = d[(d.until == "full") & (d.net != "REAL")].copy(); d["conc"] = -np.log(d.eff)
+G5 = ["pop", "qual", "match", "self", "habit"]
+def shap(v):
+    out = {}
+    for i, g in enumerate(G5):
+        s = 0.0
+        for k in range(5):
+            for S in itertools.combinations([j for j in range(5) if j != i], k):
+                b = ["0"] * 5
+                for j in S: b[j] = "1"
+                b0 = "".join(b); b[i] = "1"
+                s += math.factorial(k) * math.factorial(4 - k) / math.factorial(5) * (v["".join(b)] - v[b0])
+        out[g] = s
+    return out
+for m in ("conc", "top10"):
+    rows = []
+    for _, x in d.groupby("seed"):
+        v = x.set_index("bits")[m]; sh = shap(v); tot = v["11111"] - v["00000"]
+        rows.append({g: sh[g] / tot for g in G5})
+    print(m); show(pd.DataFrame(rows).agg(["mean", "std"]).round(3))
+""")
+
+md(r"""
+**怎么读：** 匹配对集中的份额，按有效父模型口径为 2.8% ± 1.3%，低于它的选择份额 5.1%；按 top-10 口径为 8.8% ± 5.8%，与选择份额区分不开。"匹配放大集中"不成立。线性设定下 top-10 口径约为选择份额的 2 倍，这一结果经不起换成灵活的核。
+
+### 5.2 被取代与机构生态、支撑范围、相图小规模阶段（附录 G.2–G.5）
+""")
+
+code(r"""
+show(tab("v2m_succ_full").round(4))
+S = tab("v2m_support"); show(S[(S["var"] == "log_deg")][["horizon", "network", "chosen_p99", "chosen_max", "chosen_above_real_max", "chosen_above_real_p99"]].round(4))
+""")
+
+md(r"""
+- **被取代：** `log_newer` 系数 −0.19，LR 5,699；在闭环中 top-10 升到 0.43。
+- **支撑范围：** 全期线性闭环中 9.8% 的被选父模型超出真实最大 degree，12.5% 超出真实 99 分位；动量保持在真实范围内。
+- **相图小规模阶段：** 截止 2024-03 与 2024-09、2 个种子，结论 1–3 在两个截止点都成立（见 3.2 节的表）。
+
+### 5.3 选择的构成（附录 F，原第 5 章）
+结论全部保留，作为谜题的事实一：
+- 流行 91.6%，需求匹配 5.2%，自供给约 2.9%，习惯约 0.3%，通用质量约 0.006%；
+- 流行不是隐藏的质量：FE 上界、外部质量、同权重副本；
+- 累积优势只占约四分之一；
+- 匹配份额小不是假象（一个问题加三个质疑）；
+- 按作者类型，以及各种样本下的稳健性。
+""")
+
+# =====================================================================================================================
+md(r"""
+## 6. 理论与数据的闭环
+
+| 理论结果（论文第 4 章） | 数据证据 | 状态 |
+|---|---|---|
+| 引理 1：尺度与形状分离，幂律缩放后仍是幂律 | 相图结论 3：任何缩放的幂律都复现不了真实轨迹 | 闭环 |
+| 引理 2、命题 1：有界吸引力导致稀释（极限情形） | 全样本 Box-Cox $\lambda<0$；有界的 Box-Cox 核闭环复现真实网络 | 闭环 |
+| 命题 2、推论 1：一步拟合控制回放，不控制闭环 | 回放复现真实、闭环过度集中；约 10% 的被选父模型超出数据支撑 | 闭环 |
+| 引理 3：漂移恒等式 | 头部流量减存量：真实与分段核 7/7 为负，线性核 1/7 | 闭环 |
+| 命题 3：流量弹性 $\le1$ 则头部份额下降 | 20 个网络中 17 个方向与 $1-\hat\eta$ 一致，相关 0.93；真实 $\hat\eta=0.82$ | 闭环 |
+| 定义：合格解释的三条标准 | 机制审计：只有形状三条全过 | 闭环（方法） |
+| 连接核 → 流量弹性的映射 | 线性核 0.95 对闭环实测 1.08 | **未解析**，写入局限 |
+
+## 7. 局限与待做
+1. **早期市场：** 所有设定都低估 2023 年的集中，归于枢纽溢价 ξ。
+2. **赢家身份有循环性：** 枢纽 FE 按真实 degree 选出。
+3. **平台干预：** 封顶是外推；冷启动与压低头部的杠杆差异未被区分开。
+4. **种子数：** 闭环为 3–5 个种子。
+5. **从核到 $\eta$ 的映射没有解析式：** 命题 3 的条件是测出来的，不是推导出来的。
+6. **写作：** 标题、摘要、引言、第 2–3 章仍需与新叙事对齐；留存模型需在附录中补一段说明；新增的参考文献需要逐条核对。
+
+## 8. 论文结构（当前 Overleaf）
+1. 引言（待写）；2. 相关文献（待改）；3. 数据；
+4. 模型与估计：4.1–4.4 选择模型、抽样、估计、Shapley 定义；4.5 连接核与函数族；4.6 一步拟合与闭环（引理 3、命题 3）；
+5. 谜题与机制审计；6. 回报曲线；7. 市场结构（闭环验证、相图、漂移与 $\hat\eta$、构成、赢家）；8. 平台含义与讨论；9. 结论；
+- 附录 A–E（原有）、F（选择的构成，原第 5 章）、G（机制与闭环细节）、证明。
+
+## 9. 审稿人可能的追问
 | 追问 | 回答 |
 |---|---|
-| 换一个函数形式不就是调参吗？ | 形状由选择数据非参数地估计，sieve 加细后收敛；选择它的是样本外的选择似然，网络只做外部验证（§2.3、§3.1）。 |
-| 是不是只是流行系数的大小估错了？ | 相图：线性核任何缩放都复现不了真实轨迹，要么方向错，要么水平错 2 倍以上；分段核不经重新校准就同时对上（§4.5）。 |
-| 饱和是不是老模型被新模型替代？ | 控制年龄形式和被取代特征后，饱和更强（§3.3）。 |
-| 是不是榜单展示造成的？ | 排名特征几乎不改善拟合，控制后饱和仍在（§3.3）。 |
-| 头部的形状由几个模型决定，可信吗？ | 不可信，所以主设定不估计它；用 FE 识别的组内斜率显示头部报酬递减（§3.5）。 |
-| 为什么不直接用网络矩估计？ | 会让一个错误的模型因为误差抵消而"拟合"网络（§2.3）。 |
-| 与优先连接文献的关系？ | 文献关心幂律指数的大小及其渐近区间；我们表明，在可观察的时间尺度上，决定市场方向的是曲率（弹性随规模递减），指数大小只决定水平（§4.5）。核的非参数估计本身不是新东西（PAFit 等），新的是在选择模型内估计、用闭环轨迹检验，以及"形状决定方向"。 |
+| 换函数形式是不是调参？ | 形状完全由选择估计（sieve 收敛、Box-Cox 剖面），网络只做外部验证。 |
+| 是不是只是系数大小估错了？ | 相图：缩放覆盖幂律的整个形状类，没有成员能复现真实轨迹。 |
+| 市场增长、新模型进入，分散本来就是机械的？ | 闭环固定了真实的进入序列：同样的进入下，线性核变集中，弹性递减的核变分散。 |
+| 分段核没有上界，命题 1 不适用？ | 它是极限情形；有界的 Box-Cox 核与分段核生成同样的市场；方向由命题 3 与 $\hat\eta$ 检验。 |
+| 平均场假设太强？ | 命题 3 的条件是直接测出来的，20 个网络中 17 个一致。 |
+| 这不就是老化？ | 控制年龄的分段形式和被取代后，饱和更强。 |
+| 与优先连接文献的关系？ | 核的非参数估计不新（PAFit 等）；新的是在选择模型内估计、用闭环轨迹检验，以及"形状决定方向"和方向命题。 |
 """)
 
 nb = nbf.v4.new_notebook()
