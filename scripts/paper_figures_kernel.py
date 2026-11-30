@@ -3,6 +3,7 @@ fig_puzzle     real vs closed-loop linear-kernel trajectory of the cumulative to
 fig_kernel     f(d) and g(r): linear, hinge (all data) and fine steps (50% author subsample)    (Section 6.1)
 fig_boxcox     profile log-likelihood over the Box-Cox curvature lambda                         (Section 6.2)
 fig_typekernel implied f(d) by author type (hinge, 50% subsample)                              (Section 6.4)
+fig_traj       real vs closed loops of the linear, hinge and Box-Cox kernels, 5 seeds (range)    (Section 7.1)
 fig_phase      phase diagram: trajectories by kernel scale c, two kernels                       (Section 7.2)
 fig_phase_sum  phase diagram summary: end level and direction against c                         (Section 7.2)
 Colours: categorical slots of the dataviz reference palette in fixed order (linear = blue, hinge = green, steps =
@@ -51,6 +52,38 @@ def fig_puzzle(save, outs):
     ax.grid(axis="y")
     ax.legend(frameon=False, loc="lower center")
     save(fig, "fig_puzzle", outs)
+
+
+def fig_traj(save, outs):
+    """Section 7.1: cumulative top-10 share by quarter, real network vs the closed loops of tab_growth (5 seeds each;
+    line = mean, band = min-max over seeds). Marked honestly: (1) before 2024 no kernel reproduces the real early
+    concentration (shaded); (2) the seed ranges at the end of the data are wide (in the legend)."""
+    D = pd.read_csv(T / "v2m_traj_kernels.csv")
+    real = D[D.network == "REAL"].set_index("quarter").top10
+    q = list(real.index)
+    x = np.arange(len(q))
+    fig, ax = plt.subplots(figsize=(W, 2.5))
+    i24 = q.index("2024Q1")
+    ax.axvspan(-0.5, i24 - 0.5, color="#f0efec", lw=0, zorder=0)
+    ax.text(0.2, 0.635, "Before 2024: no kernel reproduces the early concentration\n"
+            f"(real peak {real.max():.2f} in {real.idxmax()})", fontsize=6.5, color=MUTED, va="top")
+    ax.axvline(i24 - 0.5, color=MUTED, lw=0.6)
+    ax.text(i24 - 0.35, 0.02, "2024Q1 on: compare the direction", fontsize=6.5, color=MUTED, va="bottom")
+    for net, col, lab in [("K_LIN", LIN, "Linear (power law)"), ("K_HINGE", HIN, "Hinge (S-shaped)"),
+                          ("K_BC", STEP, "Box\u2013Cox (bounded)")]:
+        P = D[D.network == net].pivot_table(index="quarter", columns="seed", values="top10").reindex(q)
+        ax.fill_between(x, P.min(axis=1), P.max(axis=1), color=col, alpha=0.16, lw=0)
+        end = P.iloc[-1]
+        ax.plot(x, P.mean(axis=1), color=col, lw=2,
+                label=f"{lab}: end {end.mean():.2f} (seeds {end.min():.2f}\u2013{end.max():.2f})")
+    ax.plot(x, real, color=INK, lw=2, ls="--", label=f"Real network: end {real.iloc[-1]:.2f}")
+    quarters_axis(ax, q)
+    ax.set_xlim(-0.5, len(q) - 0.5)
+    ax.set_ylabel("Cumulative top-10 share")
+    ax.set_ylim(0, 0.65)
+    ax.grid(axis="y")
+    ax.legend(frameon=False, fontsize=6.5, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.3))
+    save(fig, "fig_traj", outs)
 
 
 def fig_kernel(save, outs):
@@ -189,5 +222,5 @@ def fig_eta(save, outs):
 
 
 def all_figures(save, outs):
-    for f in (fig_puzzle, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock, fig_eta):
+    for f in (fig_puzzle, fig_traj, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock, fig_eta):
         f(save, outs)

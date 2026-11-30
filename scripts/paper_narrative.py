@@ -275,6 +275,27 @@ def narrative(macro, put):
     macro("topParents", str(int(top.distinct_parents.sum())))
     macro("topChoiceShare", pc(top.share_of_choices.sum()))
     # ------------------------------------------------------------------ Section 7: structure
+    # Fig. traj (7.1): closed loops of tab_growth by quarter, 5 seeds (v2m_traj_kernels)
+    TJ = rd("v2m_traj_kernels")
+    tq = TJ[TJ.network == "REAL"].set_index("quarter").top10
+    macro("trajRealPeak", f2(tq.max()))
+    macro("trajRealPeakQ", tq.idxmax())
+    early = [x for x in tq.index if "2022Q2" <= x <= "2023Q3"]
+    macro("trajRealEarlyLo", f2(tq[early].min()))
+    macro("trajRealEarlyHi", f2(tq[early].max()))
+    mods = TJ[TJ.network != "REAL"].groupby(["network", "quarter"]).top10.mean().unstack(0)
+    macro("trajModelEarlyLo", f2(mods.loc[early].min().min()))
+    macro("trajModelEarlyHi", f2(mods.loc[early].max().max()))
+    sg = lambda v: f"{v:+.3f}".replace("-", "$-$")
+    macro("trajChangeReal", sg(tq.iloc[-1] - tq["2024Q1"]))
+    for net, nm in [("K_LIN", "Lin"), ("K_HINGE", "Hinge"), ("K_BC", "BC")]:
+        Pn = TJ[TJ.network == net].pivot_table(index="quarter", columns="seed", values="top10")
+        e = Pn.iloc[-1]
+        macro(f"trajEnd{nm}", f2(e.mean()))
+        macro(f"trajEndLo{nm}", f2(e.min()))
+        macro(f"trajEndHi{nm}", f2(e.max()))
+        macro(f"trajChange{nm}", sg(Pn.mean(axis=1).iloc[-1] - Pn.mean(axis=1)["2024Q1"]))
+        macro(f"trajSeeds{nm}", str(Pn.shape[1]))
     PH = rd("v2m_phase")
     F = PH[PH.until == "full"]
     fl = F[F.kernel == "LIN"].set_index("c")

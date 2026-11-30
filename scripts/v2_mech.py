@@ -1274,6 +1274,86 @@ def part_rpar_nets():
     print(M.groupby(["until", "network"])[["top10", "eff_parents", "gini", "tail_alpha", "turnover", "eta"]].mean().round(3).to_string())
 
 
+# joint Box-Cox grid extended (2026-11-30): the full-sample optimum lam_d = -0.2 sat on the edge of BC_GRID_D, so the
+# joint curvature of degree is bracketed from above (lam_d up to 0.1) and lam_r is refined; small-scale tier first
+BC_EXT_D = [-0.6, -0.4, -0.2, -0.1, 0.0, 0.1]
+BC_EXT_R = [-0.4, -0.2, -0.1, 0.0]
+
+
+def part_bc_kernel_ext(fracs, seeds):
+    """Joint Box-Cox kernel on an extended grid (BC_EXT_D x BC_EXT_R), author subsamples (or all training first
+    adoptions with --fracs 1.0): log_deg -> boxcox(max(d,1), lam_d), lrec30 -> boxcox(1+r, lam_r), all other features
+    of the five-group model -> v2m_bc_ext[_full], v2_mech/bc_ext[_full].pkl. Does not touch bc_fit.pkl (K_BC)."""
+    from hfpa.features.groups import GROUPS5
+    from v2_explore import subsample
+    from hfpa.v2data import drop_constant
+    rows, ch = load_rows(SPEC, "planA")
+    d = np.exp(rows.log_deg.to_numpy(np.float64))
+    r1 = np.exp(rows.lrec30.to_numpy(np.float64))
+    for ld in BC_EXT_D:
+        rows[f"bcd_{ld}"] = boxcox(d, ld).astype(np.float32)
+    for lr in BC_EXT_R:
+        rows[f"bcr_{lr}"] = boxcox(r1, lr).astype(np.float32)
+    del d, r1
+    base = sum(GROUPS5.values(), [])
+    out, fits = [], {}
+    for f in fracs:
+        for s in (seeds if f < 1 else [0]):
+            R = subsample(rows, ch, f, s)
+            tr, ho = split(R, ch)
+            tr, ho = tr.reset_index(drop=True), ho.reset_index(drop=True)
+            del R
+            for ld in BC_EXT_D:
+                for lr in BC_EXT_R:
+                    feats = drop_constant(tr, [f"bcd_{ld}" if x == "log_deg" else f"bcr_{lr}" if x == "lrec30" else x
+                                               for x in base])
+                    res = fit_one(tr, ho, feats, ch)
+                    c = res["coef"]
+                    a, g = c[f"bcd_{ld}"], c[f"bcr_{lr}"]
+                    sup = c.get("has_deg", 0.0) + (a / abs(ld) if ld < 0 else np.inf) + (g / abs(lr) if lr < 0 else np.inf)
+                    rec = dict(frac=f, seed=s, lam_d=ld, lam_r=lr, n=res["n"], ll=res["ll"], hold_gain=res["hold_gain"],
+                               alpha=a, se_alpha=res["se"][f"bcd_{ld}"], gamma=g, se_gamma=res["se"][f"bcr_{lr}"],
+                               has_deg=c.get("has_deg", np.nan), sup_pop_utility=sup)
+                    out.append(rec)
+                    fits[(f, s, ld, lr)] = dict(feats=feats, coef=np.array([c[x] for x in feats]))
+                    print({k: (round(v, 4) if isinstance(v, float) else v) for k, v in rec.items()}, flush=True)
+    D = pd.DataFrame(out)
+    g = D.groupby(["frac", "seed"])
+    D["LR_vs_best"] = 2 * (D.ll - g.ll.transform("max"))
+    D["hold_vs_best"] = D.hold_gain - g.hold_gain.transform("max")
+    D["best_in_sample"] = D.ll == g.ll.transform("max")
+    D["best_holdout"] = D.hold_gain == g.hold_gain.transform("max")
+    sfx = "_full" if all(f >= 1 for f in fracs) else ""
+    pickle.dump(fits, open(OUT / f"bc_ext{sfx}.pkl", "wb"))
+    write(D, f"v2m_bc_ext{sfx}", "Joint Box-Cox kernel on an extended grid of curvatures (" +
+          ("all training first adoptions" if sfx else "author subsamples") + ")",
+          "lam_d in " + str(BC_EXT_D) + ", lam_r in " + str(BC_EXT_R) + ". LR_vs_best = 2 x (ll - max ll) within the "
+          "same subsample; hold_vs_best = holdout gain minus the best on the subsample. sup_pop_utility as in "
+          "v2m_bc_kernel (inf if a curvature is >= 0).")
+    for (f, s), G in D.groupby(["frac", "seed"]):
+        b, h = G.loc[G.ll.idxmax()], G.loc[G.hold_gain.idxmax()]
+        print(f"frac {f} seed {s}: best in sample ({b.lam_d}, {b.lam_r}); best holdout ({h.lam_d}, {h.lam_r})", flush=True)
+
+
+def part_traj_kernels():
+    """Quarterly cumulative top-10 share of the main closed loops of Section 7.1 (tab_growth: K_LIN, K_HINGE, K_BC;
+    5 seeds each, saved networks only) and of the real network -> v2m_traj_kernels (one row per network x seed x
+    quarter; used by paper_figures_kernel.fig_traj)."""
+    ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t"]).set_index("choice_id").t
+    out, r = [], None
+    for net in ("K_LIN", "K_HINGE", "K_BC"):
+        for f in sorted(glob.glob(str(OUTD / f"{net}_[0-9].parquet"))):
+            sd = int(os.path.basename(f)[:-8].rsplit("_", 1)[1])
+            r = pd.read_parquet(f)
+            t = ch.loc[r.choice_id].to_numpy()
+            out += [dict(network=net, seed=sd, **x) for x in traj_stats(r.sim_parent.to_numpy(), t)]
+    out += [dict(network="REAL", seed=0, **x) for x in traj_stats(r.real_parent.to_numpy(), t)]
+    D = pd.DataFrame(out)
+    write(D, "v2m_traj_kernels", "Quarterly cumulative top-10 share: closed loops of the linear, hinge and Box-Cox kernels "
+          "(5 seeds each) and the real network", "Columns as in v2m_phase_traj.")
+    print(D.groupby(["quarter", "network"]).top10.agg(["mean", "min", "max"]).unstack().round(3).to_string())
+
+
 def part_rpar_full_nets():
     """Full scale of the momentum-parametrization round: closed loops K_RLIN / K_RHINGE (1[r>0] + log r, full-sample
     fits, 5 seeds) against K_LIN / K_HINGE (log(1 + r)) and REAL: metrics of every seed (v2_networks.metrics) and the
@@ -1379,7 +1459,7 @@ def part_bcgrow():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets", "rpar_full_nets"])
+    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets", "rpar_full_nets", "bc_ext", "traj_kernels"])
     ap.add_argument("--test", choices=["np", "bc", "rank", "conf", "type"])
     ap.add_argument("--fe", action="store_true", help="--part rpar: hub FE versions")
     ap.add_argument("--fracs", type=float, nargs="*", default=[0.1, 0.25, 0.5])
@@ -1404,6 +1484,10 @@ if __name__ == "__main__":
         part_rpar_nets()
     if a.part == "rpar_full_nets":
         part_rpar_full_nets()
+    if a.part == "traj_kernels":
+        part_traj_kernels()
+    if a.part == "bc_ext":
+        part_bc_kernel_ext(a.fracs, a.seeds)
     if a.part == "s5":
         part_s5()
     if a.part == "succ_full":
