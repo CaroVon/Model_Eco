@@ -170,11 +170,26 @@ def narrative(macro, put):
             macro(f"degSlope{nm}{'ABCD'[i]}", f2(r[f'log_deg_slope_{i}']).replace("-", "$-$"))
         for i in range(5):
             macro(f"recSlope{nm}{'ABCDE'[i]}", f2(r[f'lrec30_slope_{i}']))
+    # 2026-11-30 (note3 §14.2): the shape index and the S-shape test use the share elasticity
+    # e^s = e_d + e_r r / (1 + r) (d and r both up 1%), not the kernel elasticity e = e_d + e_r (e_r with respect to
+    # 1 + r). Take-off R_0 = {1 <= d < 10, 1 <= r < 3}: inf at r = 1 (factor 1/2); head R_1 = {d >= 1000, r >= 30}:
+    # sup over factors [30/31, 99/100] (segment 30-100) and [100/101, 1) (segment > 100). Same as v2_mech.elasticities.
+    def esh(r):
+        lo = r["log_deg_slope_0"] + min(0.5 * r["lrec30_slope_0"], 2 / 3 * r["lrec30_slope_0"])
+        lo2 = r["log_deg_slope_0"] + 2 / 3 * r["lrec30_slope_0"]
+        hi = r["log_deg_slope_3"] + max(30 / 31 * r["lrec30_slope_3"], 0.99 * r["lrec30_slope_3"],
+                                        100 / 101 * r["lrec30_slope_4"], r["lrec30_slope_4"])
+        return lo, lo2, hi
     for m, nm in [("K_LIN", "Lin"), ("K_HINGE", "Hinge"), ("K_HINGE_FE", "HingeFE")]:
         r = K.loc[m]
         sup1 = r["log_deg_slope_3"] + max(r["lrec30_slope_3"], r["lrec30_slope_4"])
-        macro(f"shapeIndex{nm}", f2(sup1 / el(r, 0, 0)))
+        macro(f"shapeIndexKern{nm}", f2(sup1 / el(r, 0, 0)))  # kernel-elasticity version (before 2026-11-30)
         macro(f"elHead{nm}", f2(sup1))
+        lo, lo2, hi = esh(r)
+        macro(f"elShareTakeoff{nm}", f2(lo))
+        macro(f"elShareTakeoffTwo{nm}", f2(lo2))
+        macro(f"elShareHead{nm}", f2(hi))
+        macro(f"shapeIndex{nm}", f2(hi / lo))
     krows = []
     lab = {"K_LIN": "Linear", "K_HINGE": "Hinge", "K_HINGE_FE": "Hinge + hub FE"}
     segd = ["$d<10$", "$10\\le d<100$", "$100\\le d<1000$", "$d\\ge1000$"]
@@ -191,16 +206,21 @@ def narrative(macro, put):
     for i, sname in enumerate(segr):
         krows.append(f"\\quad {sname} & " + " & ".join(f"{K.loc[m, f'lrec30_slope_{i}']:.2f}" for m in ms) + " \\\\")
     krows.append("\\midrule")
-    krows.append("Elasticity at take-off, $e(d{<}10, r{<}3)$ & " + " & ".join(f"{el(K.loc[m], 0, 0):.2f}" for m in ms) + " \\\\")
-    krows.append("Elasticity at the top, $e(d{\\ge}1000, r{\\ge}100)$ & " + " & ".join(f"{el(K.loc[m], 3, 4):.2f}" for m in ms) + " \\\\")
-    krows.append("Shape index $\\rho$ (\\cref{def:scale}) & " + " & ".join(
-        f"{(K.loc[m, 'log_deg_slope_3'] + max(K.loc[m, 'lrec30_slope_3'], K.loc[m, 'lrec30_slope_4'])) / el(K.loc[m], 0, 0):.2f}" for m in ms) + " \\\\")
-    put("tab_kernel", tex_table(
+    krows.append("\\revshare{Share elasticity at take-off, $e^s$ ($1{\\le}d{<}10$; $r = 1$, $r = 2$)} & " + " & ".join(
+        f"{esh(K.loc[m])[0]:.2f}, {esh(K.loc[m])[1]:.2f}" for m in ms) + " \\\\")
+    krows.append("\\revshare{Share elasticity at the head, $\\sup_{R_1} e^s$} & " + " & ".join(
+        f"{esh(K.loc[m])[2]:.2f}" for m in ms) + " \\\\")
+    krows.append("\\revshare{Shape index $\\rho$ (\\cref{def:scale})} & " + " & ".join(
+        f"{esh(K.loc[m])[2] / esh(K.loc[m])[0]:.2f}" for m in ms) + " \\\\")
+    put("tab_kernel", "\\providecommand{\\revshare}[1]{#1}\n" + tex_table(
         "tab:kernel",
         "The popularity response estimated on all \\nTrain{} training first adoptions. Linear: $f = \\alpha\\log d$, "
         "$g = \\gamma \\log(1+r)$ (a power-law kernel). Hinge: piecewise linear in $\\log d$ (knots $d = 10, 100, "
         "1000$) and $\\log(1+r)$ (knots $r = 3, 10, 30, 100$). Hub FE: intercepts for the 500 hubs of "
-        "\\cref{def:hubs}. All other features as in the main specification. Elasticities by \\cref{def:elasticity}.",
+        "\\cref{def:hubs}. All other features as in the main specification. Elasticities by \\cref{def:elasticity}" +
+        "\\revshare{: the share elasticity $e^s = e_d + e_r\\,r/(1+r)$, the response of attraction when $d$ and $r$ both " +
+        "rise by one percent; the kernel elasticity $e = e_d + e_r$ (with respect to $1+r$) equals it at the head and " +
+        "overstates it at take-off}.",
         "lrrr", "& Linear & Hinge & Hinge + hub FE", krows))
     N = rd("v2m_shape_np")
     n50 = N[N.frac == 0.5].groupby("model")[["LR_vs_first", "hold_gain"]].mean()

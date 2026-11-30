@@ -50,7 +50,10 @@ DAY = 86400
 S_PPS = 300
 NETS = ["SF", "QF", "EST", "SF_FE", "EST_FE", "SF_NOMOM", "SF_CUM", "SUCC_FULL", "SUCC_POP", "SAT_BASE", "SAT_SPL",
         "NP_LIN", "NP_STEPC", "NP_STEPF", "NP_HINGE", "K_LIN", "K_HINGE", "K_HINGE_FE",
-        "PF_BASE", "PF_MATCH2", "PF_BOOST", "PF_DEMOTE", "PF_CAP", "K_BC"]
+        "PF_BASE", "PF_MATCH2", "PF_BOOST", "PF_DEMOTE", "PF_CAP", "K_BC", "R_LIN", "R_HINGE"]
+# R_LIN / R_HINGE: momentum as 1[r > 0] + log r instead of log(1 + r) (v2_mech.py --part rpar -> rpar_fit.pkl, 50%
+# author subsample, seed 0; compare with NP_LIN / NP_HINGE, the log(1 + r) fits on the same subsample)
+R_NETS = {"R_LIN": ("linear, 1[r>0] + log r", "lin_r"), "R_HINGE": ("hinge, 1[r>0] + log r", "hinge_r")}
 # PF_*: platform interventions in the closed loop, on the K_HINGE model: MATCH2 = match coefficients x 2; BOOST =
 # +0.5 utility for candidates with fewer than 10 adoptions and younger than 90 days (cold-start exposure); DEMOTE =
 # -0.5 for candidates with 1,000 or more adoptions; CAP = displayed counts capped at d = 100 and r = 30 (log_deg and
@@ -245,6 +248,8 @@ class Grow:
         self.BASES = BASES
         npf = CDIR / "v2_mech" / "shape_fit_np.pkl"
         self.np_fit = pickle.load(open(npf, "rb")) if npf.exists() else None
+        rpf = CDIR / "v2_mech" / "rpar_fit.pkl"
+        self.rpar_fit = pickle.load(open(rpf, "rb")) if rpf.exists() else None
         self.basis = None  # (basis function, weights) for the NP_* and K_* nets
         bf = CDIR / "v2_mech" / "bc_fit.pkl"
         self.bc_fit = pickle.load(open(bf, "rb"))["best"] if bf.exists() else None
@@ -329,6 +334,14 @@ class Grow:
             w[ik] *= float(cs)
             if k == "HINGE":
                 self.basis = (self.BASES["hinge"], float(cs) * np.array([c.get(x, 0.0) for x in self.HINGE]))
+        elif net in R_NETS:
+            name, bn = R_NETS[net]
+            R = self.rpar_fit[(name, 0.5, 0)]
+            c = dict(zip(R["feats"], R["coef"]))
+            w = np.array([c.get(f, 0.0) for f in self.feats])  # lrec30 is not in the fit: weight 0
+            fn = self.BASES[bn]
+            _, names = fn(np.zeros(1), np.zeros(1))
+            self.basis = (fn, np.array([c.get(x, 0.0) for x in names]))
         elif net in NP_MODELS:
             nm = NP_MODELS[net]
             R = self.np_fit[("np", nm, 0.5, 0)]
@@ -673,7 +686,7 @@ def check(months):
 
 def simulate(net, seed, save_rows, until=None):
     g = Grow()
-    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_"))) else OUTD
+    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_"))) else OUTD
     od.mkdir(parents=True, exist_ok=True)
     log(f"=== {net} seed {seed} until {until or 'end'}")
     res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until)

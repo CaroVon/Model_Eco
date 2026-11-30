@@ -1,6 +1,7 @@
+\providecommand{\revshare}[1]{#1}
 \begin{table}[htbp]
 \centering
-\caption{The popularity response estimated on all \nTrain{} training first adoptions. Linear: $f = \alpha\log d$, $g = \gamma \log(1+r)$ (a power-law kernel). Hinge: piecewise linear in $\log d$ (knots $d = 10, 100, 1000$) and $\log(1+r)$ (knots $r = 3, 10, 30, 100$). Hub FE: intercepts for the 500 hubs of \cref{def:hubs}. All other features as in the main specification. Elasticities by \cref{def:elasticity}.}
+\caption{The popularity response estimated on all \nTrain{} training first adoptions. Linear: $f = \alpha\log d$, $g = \gamma \log(1+r)$ (a power-law kernel). Hinge: piecewise linear in $\log d$ (knots $d = 10, 100, 1000$) and $\log(1+r)$ (knots $r = 3, 10, 30, 100$). Hub FE: intercepts for the 500 hubs of \cref{def:hubs}. All other features as in the main specification. Elasticities by \cref{def:elasticity}\revshare{: the share elasticity $e^s = e_d + e_r\,r/(1+r)$, the response of attraction when $d$ and $r$ both rise by one percent; the kernel elasticity $e = e_d + e_r$ (with respect to $1+r$) equals it at the head and overstates it at take-off}.}
 \label{tab:kernel}
 \small
 \begin{tabular}{lrrr}
@@ -23,9 +24,9 @@ Holdout gain (nats per choice) & 6.625 & 6.664 & 6.685 \\
 \quad $30\le r<100$ & 0.60 & 0.62 & 0.49 \\
 \quad $r\ge100$ & 0.60 & 0.50 & 0.32 \\
 \midrule
-Elasticity at take-off, $e(d{<}10, r{<}3)$ & 0.95 & 2.02 & 1.52 \\
-Elasticity at the top, $e(d{\ge}1000, r{\ge}100)$ & 0.95 & 0.69 & 0.36 \\
-Shape index $\rho$ (\cref{def:scale}) & 1.00 & 0.40 & 0.35 \\
+\revshare{Share elasticity at take-off, $e^s$ ($1{\le}d{<}10$; $r = 1$, $r = 2$)} & 0.65, 0.75 & 1.44, 1.63 & 1.07, 1.22 \\
+\revshare{Share elasticity at the head, $\sup_{R_1} e^s$} & 0.95 & 0.80 & 0.52 \\
+\revshare{Shape index $\rho$ (\cref{def:scale})} & 1.47 & 0.56 & 0.49 \\
 \bottomrule
 \end{tabular}
 \end{table}

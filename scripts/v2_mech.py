@@ -576,9 +576,35 @@ def step_basis(log_deg, lrec30, deg_edges, rec_edges):
     return np.column_stack(cols), names
 
 
+# momentum as 1[r > 0] + log r (2026-11-30, note3 §14.2). With lrec30 = log(1 + r) the kernel elasticity in r is an
+# elasticity with respect to 1 + r, and the share elasticity (d and r both up 1%) is e_d + e_r r / (1 + r). With
+# has_rec = 1[r > 0] and lrec = log max(r, 1) (the convention of has_deg / log_deg), psi'(log r) is the elasticity
+# with respect to r itself: for r >= 1 the kernel elasticity equals the share elasticity, and the jump from r = 0 to
+# r = 1 is the separate coefficient on has_rec. Hinge knots at the same counts r = 3, 10, 30, 100, now in log r.
+KNOTS_R = [np.log(3), np.log(10), np.log(30), np.log(100)]
+HINGE_RD = [f"log_deg_h{i}" for i in range(len(KNOTS["log_deg"]))]  # same columns as the log_deg part of HINGE
+HINGE_R = [f"lrec_h{i}" for i in range(len(KNOTS_R))]
+RPAR = ["has_rec", "lrec"]
+
+
+def rec_basis(log_deg, lrec30, form):
+    """Columns of the 1[r > 0] + log r parametrization: has_rec, lrec; for form 'hinge' also the log_deg hinge terms
+    (HINGE_RD) and hinge terms max(0, log r - log knot) (HINGE_R). lrec30 = log(1 + r) is the stored feature."""
+    r = np.rint(np.expm1(np.asarray(lrec30, np.float64)))
+    lr = np.log(np.maximum(r, 1))
+    cols, names = [(r > 0).astype(np.float64), lr], list(RPAR)
+    if form == "hinge":
+        ld = np.asarray(log_deg, np.float64)
+        cols += [np.maximum(ld - k, 0) for k in KNOTS["log_deg"]] + [np.maximum(lr - k, 0) for k in KNOTS_R]
+        names += HINGE_RD + HINGE_R
+    return np.column_stack(cols), names
+
+
 BASES = {"steps_fine": lambda a, b: step_basis(a, b, DEG_FINE, REC_FINE),
          "steps_coarse": lambda a, b: step_basis(a, b, DEG_COARSE, REC_COARSE),
-         "hinge": lambda a, b: (hinge(a, b), HINGE)}
+         "hinge": lambda a, b: (hinge(a, b), HINGE),
+         "lin_r": lambda a, b: rec_basis(a, b, "linear"),
+         "hinge_r": lambda a, b: rec_basis(a, b, "hinge")}
 
 
 def boxcox(x, lam):
@@ -1118,6 +1144,136 @@ def part_bc_kernel():
           "0). The best pair is used by v2_grow.py K_BC.")
 
 
+# ---------------------------------------------------------------- momentum parametrization: log(1 + r) vs 1[r>0] + log r
+RPAR_MODELS = {  # name -> (form, momentum parametrization)
+    "linear, log(1+r)": ("linear", "log1p"), "hinge, log(1+r)": ("hinge", "log1p"),
+    "linear, 1[r>0] + log r": ("linear", "logr"), "hinge, 1[r>0] + log r": ("hinge", "logr")}
+
+
+def rec_slopes(c, param):
+    """Momentum slopes per segment (r < 3, 3-10, 10-30, 30-100, > 100): in log(1 + r) for param 'log1p' (= slopes()),
+    in log r for 'logr'."""
+    if param == "log1p":
+        s = slopes(c)
+        return [s[f"lrec30_slope_{i}"] for i in range(5)]
+    sl, out = c.get("lrec", 0.0), []
+    out.append(sl)
+    for i in range(len(KNOTS_R)):
+        sl += c.get(f"lrec_h{i}", 0.0)
+        out.append(sl)
+    return out
+
+
+def elasticities(c, param):
+    """Kernel elasticity e = e_d + e_r (definition of note3 §14.2: e_r with respect to the kernel's own argument) and
+    share elasticity e^s = e_d + elasticity with respect to r, at take-off (1 <= d < 10, 1 <= r < 3; inf over the
+    region) and at the head (d >= 1000, r >= 30; sup). For log(1 + r) the share elasticity is e_d + e_r r / (1 + r):
+    inf at r = 1 (factor 1/2), sup at r -> 100 in segment 3 (factor 99/100) or r -> inf in segment 4. For log r both
+    coincide."""
+    s = slopes(c)
+    d0, d3 = s["log_deg_slope_0"], s["log_deg_slope_3"]
+    r = rec_slopes(c, param)
+    ek0, ek1 = d0 + r[0], d3 + max(r[3], r[4])
+    if param == "log1p":
+        # factor r / (1 + r): {1/2, 2/3} at take-off; [30/31, 99/100] in segment 3, [100/101, 1) in segment 4
+        es0 = d0 + min(r[0] * 0.5, r[0] * 2 / 3)
+        es1 = d3 + max(r[3] * 30 / 31, r[3] * 0.99, r[4] * 100 / 101, r[4])
+    else:
+        es0, es1 = ek0, ek1
+    return dict(e_kernel_takeoff=ek0, e_kernel_head=ek1, rho_kernel=ek1 / ek0 if ek0 > 0 else np.nan,
+                e_share_takeoff=es0, e_share_head=es1, rho_share=es1 / es0 if es0 > 0 else np.nan)
+
+
+def part_rpar(fracs, seeds, fe=False):
+    """Momentum as 1[r > 0] + log r instead of log(1 + r): on each author subsample (or the full data, --fracs 1.0),
+    linear and hinge kernels in both parametrizations, all other features of the five-group model; with --fe the same
+    four with hub FE. Fit, segment slopes, has_deg / has_rec, kernel and share elasticities and shape indices ->
+    v2m_rpar[_fe][_full], v2_mech/rpar_fit[_fe][_full].pkl (key (model, frac, seed); the growth simulator's R_LIN /
+    R_HINGE use the 50% seed-0 no-FE fits)."""
+    from hfpa.features.groups import GROUPS5
+    from v2_explore import subsample
+    from hfpa.v2data import drop_constant
+    rows, ch = load_rows(SPEC, "planA")
+    H = hinge(rows.log_deg.to_numpy(), rows.lrec30.to_numpy())
+    for i, c in enumerate(HINGE):
+        rows[c] = H[:, i].astype(np.float32)
+    B, bn = rec_basis(rows.log_deg.to_numpy(), rows.lrec30.to_numpy(), "hinge")
+    for i, c in enumerate(bn):
+        rows[c] = B[:, i].astype(np.float32)
+    del H, B
+    ch_r = rows[rows.chosen == 1]
+    print("chosen parents: share r = 0", float((ch_r.has_rec == 0).mean()), "share r = 1",
+          float((ch_r.lrec == 0).mean() - (ch_r.has_rec == 0).mean()), flush=True)
+    base = sum(GROUPS5.values(), [])
+    nolrec = [f for f in base if f != "lrec30"]
+    feats_of = {"linear, log(1+r)": base, "hinge, log(1+r)": base + HINGE,
+                "linear, 1[r>0] + log r": nolrec + RPAR, "hinge, 1[r>0] + log r": nolrec + RPAR + HINGE_RD + HINGE_R}
+    out, save = [], {}
+    for f in fracs:
+        for s in (seeds if f < 1 else [0]):
+            R = subsample(rows, ch, f, s)
+            tr, ho = split(R, ch)
+            tr, ho = tr.reset_index(drop=True), ho.reset_index(drop=True)
+            ll_of = {}
+            for name, (form, param) in RPAR_MODELS.items():
+                feats = drop_constant(tr, feats_of[name])
+                r = fit_fe(tr, ho, feats, ch, fe) if fe else fit_one(tr, ho, feats, ch)
+                c = r["coef"]
+                save[(name, f, s)] = dict(feats=feats, coef=np.array([c[x] for x in feats]), form=form, param=param)
+                ll_of[name] = r["ll"]
+                rec = dict(frac=f, seed=s, model=name, form=form, param=param, hub_fe=fe, n=r["n"], ll=r["ll"],
+                           hold_gain=r["hold_gain"], k=len(feats))
+                other = name.replace("1[r>0] + log r", "log(1+r)")
+                if param == "logr" and other in ll_of:
+                    rec["dll_vs_log1p"] = r["ll"] - ll_of[other]
+                sd = slopes(c)
+                rec.update({f"deg_slope_{i}": sd[f"log_deg_slope_{i}"] for i in range(4)})
+                rec.update({f"rec_slope_{i}": v for i, v in enumerate(rec_slopes(c, param))})
+                for x in ("has_deg", "has_rec"):
+                    if x in c:
+                        rec[f"b_{x}"], rec[f"se_{x}"] = float(c[x]), float(r["se"][x])
+                # utility gain from r = 0 to r = 1: psi(log 2) under log(1 + r), has_rec under log r
+                rec["jump_r0_r1"] = rec_slopes(c, param)[0] * np.log(2) if param == "log1p" else float(c.get("has_rec", 0.0))
+                rec.update(elasticities(c, param))
+                out.append(rec)
+                print({k: (round(v, 4) if isinstance(v, float) else v) for k, v in rec.items() if not k.startswith("se_")}, flush=True)
+    sfx = ("_fe" if fe else "") + ("_full" if all(f >= 1 for f in fracs) else "")
+    pickle.dump(save, open(OUT / f"rpar_fit{sfx}.pkl", "wb"))
+    write(pd.DataFrame(out), f"v2m_rpar{sfx}", "Momentum parametrization: log(1 + r) vs 1[r > 0] + log r, linear and "
+          "hinge kernels" + (" with hub FE" if fe else "") + (" (all training first adoptions)" if "_full" in sfx
+                                                               else " (author subsamples)"),
+          "deg_slope_i: log_deg segments d < 10, 10-100, 100-1000, > 1000. rec_slope_i: momentum segments r < 3, 3-10, "
+          "10-30, 30-100, > 100, slope in log(1 + r) or in log r. jump_r0_r1 = utility from r = 0 to r = 1. "
+          "e_kernel = e_d + e_r (e_r in the kernel's own argument); e_share = e_d + elasticity with respect to r "
+          "(= e_kernel under log r); take-off = inf over 1 <= d < 10, 1 <= r < 3; head = sup over d >= 1000, r >= 30; "
+          "rho = head / take-off. dll_vs_log1p = log-likelihood minus that of the same form with log(1 + r).")
+
+
+def part_rpar_nets():
+    """Closed loops of the momentum-parametrization round: R_LIN / R_HINGE (1[r>0] + log r, 50% seed-0 fits) against
+    NP_LIN / NP_HINGE (log(1 + r), same subsample) and REAL, by horizon; flow elasticity eta at the full horizon ->
+    v2m_rpar_nets."""
+    M = pd.read_csv(T / "v2m_mech_nets.csv")
+    M = M[M.network.isin(["REAL", "NP_LIN", "NP_HINGE", "R_LIN", "R_HINGE"])]
+    ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t"]).set_index("choice_id").t
+    eta = {}
+    for f in sorted(glob.glob(str(OUTD / "mech" / "*__full__*.parquet"))):
+        net, _, sd = os.path.basename(f)[:-8].split("__")
+        if net not in ("NP_LIN", "NP_HINGE", "R_LIN", "R_HINGE"):
+            continue
+        r = pd.read_parquet(f)
+        t = ch.loc[r.choice_id].to_numpy()
+        eta[(net, int(sd))] = flow_elasticity(r.sim_parent.to_numpy(), t)[0]
+        if ("REAL", 0) not in eta:
+            eta[("REAL", 0)] = flow_elasticity(r.real_parent.to_numpy(), t)[0]
+    M = M.copy()
+    M["eta"] = [eta.get((n, s), np.nan) if u == "full" else np.nan for n, u, s in zip(M.network, M.until, M.seed)]
+    write(M.reset_index(drop=True), "v2m_rpar_nets", "Closed loops, momentum parametrization: 1[r>0] + log r (R_*) vs "
+          "log(1 + r) (NP_*), 50% author-subsample fits, by horizon",
+          "Rows from v2m_mech_nets; eta = flow elasticity of the head (flow_elasticity, 2024Q1 on) at the full horizon.")
+    print(M.groupby(["until", "network"])[["top10", "eff_parents", "gini", "tail_alpha", "turnover", "eta"]].mean().round(3).to_string())
+
+
 def traj_stats(par, t):
     """Per quarter: cumulative top-10 share at the quarter end; stock share of the top 10 before the quarter and
     their share of the quarter's first adoptions."""
@@ -1199,8 +1355,9 @@ def part_bcgrow():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow"])
+    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets"])
     ap.add_argument("--test", choices=["np", "bc", "rank", "conf", "type"])
+    ap.add_argument("--fe", action="store_true", help="--part rpar: hub FE versions")
     ap.add_argument("--fracs", type=float, nargs="*", default=[0.1, 0.25, 0.5])
     ap.add_argument("--seeds", type=int, nargs="*", default=[0, 1])
     a = ap.parse_args()
@@ -1217,6 +1374,10 @@ if __name__ == "__main__":
         part_bc_kernel()
     if a.part == "bcgrow":
         part_bcgrow()
+    if a.part == "rpar":
+        part_rpar(a.fracs, a.seeds, a.fe)
+    if a.part == "rpar_nets":
+        part_rpar_nets()
     if a.part == "s5":
         part_s5()
     if a.part == "succ_full":
