@@ -65,7 +65,26 @@ KR_NETS = {"K_RLIN": ("linear, 1[r>0] + log r", "lin_r"), "K_RHINGE": ("hinge, 1
 #   W_FITX W_FIT with the quality and match weights multiplied by k (v2_mech.py --part fit_scale -> fit_scale.pkl):
 #          among visible models fit separates candidates as strongly as the full utility (appendix world)
 W_NETS = ["W_POP", "W_FIT", "W_FITX"]
+# PW_<F1|FK>_<c>: popularity-weight scan (2026-12-01): full hinge model with the social signals (popularity group minus
+# W_FIT_KEEP: counts, momentum, hinge terms, brand, co-use, redistributor) multiplied by c, the threshold and
+# visibility terms, self-supply and habit unchanged, quality + match multiplied by 1 (F1) or k (FK, fit_scale.pkl).
+# PW_F1_1.00 is world 2 (PF_BASE).
+PW_SCALES = ["0.00", "0.25", "0.50", "0.75", "1.00", "1.25", "1.50"]
+PW_FITS = {"F05": 0.5, "F1": 1.0, "F2": 2.0, "F4": 4.0, "FK": None}  # FK: k of fit_scale.pkl
+PW_NETS = [f"PW_{f}_{c}" for f in PW_FITS for c in PW_SCALES]
+# PWQ_<c>: quality upper bound (appendix): the same scan on the hinge + hub FE model (kernel_fit.pkl K_HINGE_FE), the
+# hub FE kept as if they were quality (fit x 1), social signals x c
+PWQ_NETS = [f"PWQ_{c}" for c in PW_SCALES]
 W_FIT_KEEP = ["has_deg", "legacy", "log_age", "lquant", "size_na", "txt_na", "bench_na"] + [f"lib_{x}" for x in LIB]
+
+
+def popweight_weights(feats, coef, c, f=1.0):
+    """Weights over feats for the popularity-weight scan: social signals x c, quality + match x f, the rest unchanged
+    (coef = {feature: full-model coefficient}). The hinge terms are scaled by c separately (they are not in feats)."""
+    from hfpa.features.groups import GROUPS5
+    social = set(GROUPS5["pop"]) - set(W_FIT_KEEP)
+    fit = set(GROUPS5["qual"]) | set(GROUPS5["match"])
+    return np.array([coef.get(x, 0.0) * (c if x in social else f if x in fit else 1.0) for x in feats])
 
 
 def world_weights(feats, coef, world, k_fit=1.0):
@@ -266,6 +285,10 @@ class Grow:
         # coefficients
         Cf = pickle.load(open(CDIR / "v2_est" / "clogit.pkl", "rb"))
         self.feats, self.b, self.bfe = Cf["feats"], np.asarray(Cf["nofe"]["coef"]), np.asarray(Cf["fe"]["coef"])
+        # popularity and match indices of the chosen parent under the linear plan-A model (clogit.pkl, no FE), the
+        # indices of the retention model (v2_retention.chosen_indices): chosen_ipop, chosen_imatch of every run
+        self.wpop = np.where([f in GROUPS["pop"] for f in self.feats], self.b, 0.0)
+        self.wmat5 = np.where([f in GROUPS["match"] for f in self.feats], self.b, 0.0)
         q = CDIR / "v2_est" / "q_ext.npy"
         self.qext = np.r_[0.0, np.load(q)] if q.exists() else None
         rf = CDIR / "v2_explore" / "refit.pkl"
@@ -353,6 +376,21 @@ class Grow:
                 self.basis = (self.BASES["hinge"], np.array([c.get(x, 0.0) for x in self.HINGE]))
             im = [i for i, f in enumerate(self.feats) if f in GROUPS["match"]]
             self.wm = np.zeros(len(self.feats))  # base match weights of the full model: chosen_match
+            self.wm[im] = [c.get(self.feats[i], 0.0) for i in im]
+        elif net in PW_NETS or net in PWQ_NETS:
+            if net in PWQ_NETS:
+                fs, cs = "F1", net.split("_")[1]
+                R = self.kernel_fit["K_HINGE_FE"]
+            else:
+                _, fs, cs = net.split("_")
+                R = self.kernel_fit["K_HINGE"]
+            c = dict(zip(R["feats"], R["coef"]))
+            f = pickle.load(open(CDIR / "v2_mech" / "fit_scale.pkl", "rb"))["k"] if fs == "FK" else PW_FITS[fs]
+            w = popweight_weights(self.feats, c, float(cs), f)
+            fe = np.asarray(R["fe"], np.float64)
+            self.basis = (self.BASES["hinge"], float(cs) * np.array([c.get(x, 0.0) for x in self.HINGE]))
+            im = [i for i, x in enumerate(self.feats) if x in GROUPS["match"]]
+            self.wm = np.zeros(len(self.feats))  # base match weights of the full hinge model: chosen_match
             self.wm[im] = [c.get(self.feats[i], 0.0) for i in im]
         elif net == "K_BC":
             R = self.bc_fit
@@ -649,6 +687,7 @@ class Grow:
                             self.sim_par[k] = int(self.ch.parent.at[k])
                     else:
                         imatch = Xf @ self.wm if self.wm is not None else np.full(len(Xf), np.nan)
+                        ipop5, imat5 = Xf @ self.wpop, Xf @ self.wmat5
                         if self.pf == "PF_CAP":
                             Xf = Xf.copy()
                             ild, ilr = self.feats.index("log_deg"), self.feats.index("lrec30")
@@ -676,7 +715,8 @@ class Grow:
                             p = np.exp(vv - vv.max())
                             j = int(rng.choice(len(J), p=p / p.sum()))
                             self.sim_par[k] = int(J[j])
-                            out.append((k, int(J[j]), int(self.ch.parent.at[k]), len(J), float(imatch[s + j])))
+                            out.append((k, int(J[j]), int(self.ch.parent.at[k]), len(J), float(imatch[s + j]),
+                                        float(ipop5[s + j]), float(imat5[s + j])))
                             if save_rows:
                                 saved.append(pd.DataFrame(
                                     {"choice_id": np.full(len(J), k, np.int32), "cand_id": J.astype(np.int32),
@@ -705,7 +745,8 @@ class Grow:
         if check_months is not None:
             return checks
         rows = pd.concat(saved, ignore_index=True) if saved else None
-        return pd.DataFrame(out, columns=["choice_id", "sim_parent", "real_parent", "n_cands", "chosen_match"]), rows
+        return pd.DataFrame(out, columns=["choice_id", "sim_parent", "real_parent", "n_cands", "chosen_match",
+                                          "chosen_ipop", "chosen_imatch"]), rows
 
 
 def check(months):
@@ -727,7 +768,7 @@ def check(months):
 
 def simulate(net, seed, save_rows, until=None):
     g = Grow()
-    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_"))) else OUTD  # W_* full runs: OUTD
+    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_", "PW_", "PWQ_"))) else OUTD  # W_* full runs: OUTD
     od.mkdir(parents=True, exist_ok=True)
     log(f"=== {net} seed {seed} until {until or 'end'}")
     res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until)
@@ -801,7 +842,7 @@ def recovery():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", nargs="*")
-    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS + PH_NETS)
+    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS + PH_NETS + PW_NETS + PWQ_NETS)
     ap.add_argument("--ph-task", type=int, help="array id -> PH net id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--h5-task", type=int, help="array id -> H5 subset id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--until", help="stop after this month (YYYY-MM); output in grow/mech/")

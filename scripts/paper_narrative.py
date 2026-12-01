@@ -595,3 +595,82 @@ def bc_eta(macro, put):
     macro("etaBadTrendMax", f"{bad.trend.abs().max():.3f}" if len(bad) else "0")
     macro("etaBadCMax", f"{max(c for _, c in bad.index):.2f}" if len(bad) else "--")
     X.reset_index().rename(columns={"level_0": "kernel", "level_1": "c"}).to_csv(T / "v2m_eta_trend.csv", index=False)
+    worlds_tables(macro, put)  # new narrative of 2026-12-01 (called from bc_eta, the last section)
+
+
+def _rng(v, fmt):
+    """mean (min-max) over seeds, or the single value."""
+    v = v.dropna()
+    if v.empty:
+        return "--"
+    s = fmt(v.mean())
+    return s if len(v) == 1 else f"{s} ({fmt(v.min())}--{fmt(v.max())})"
+
+
+def worlds_tables(macro, put):
+    """Three worlds (tab_worlds) and the popularity-weight scan (tab_popweight), new narrative of 2026-12-01; each
+    is skipped until its result table exists."""
+    rd = lambda n: pd.read_csv(T / f"{n}.csv")
+    sgn = lambda x: f"{x:+.2f}".replace("-", "$-$")
+    if (T / "v2m_worlds.csv").exists():
+        Wd = rd("v2m_worlds")
+        Wd = Wd[Wd.until == "full"]
+        cols = [("W_POP", "1: popularity"), ("PF_BASE", "2: all features"), ("W_FIT", "3: fit"),
+                ("W_FITX", "3x: fit $\\times k$"), ("REAL", "Real")]
+        meas = [("top10", "Top-10 share", f3), ("eff_parents", "Effective parents", cnt), ("gini", "Gini", f3),
+                ("org_top10", "Organization top-10 share", f3), ("share_young90", "Share to models $<$ 90 days old", f3),
+                ("chosen_imatch", "Match index of chosen parents", f3),
+                ("d_stay_real_pp", "Stay rate of chosen parents vs world 2 (pp)", sgn),
+                ("d_child_real_pct", "Child re-fine-tunes vs world 2 (\\%)", sgn),
+                ("d_retention_pp", "Retention, index-based (pp; appendix)", sgn),
+                ("d_child_pct", "Child outcome, index-based (\\%; appendix)", sgn),
+                ("eta", "Flow elasticity $\\hat\\eta$", f2)]
+        rows = []
+        for m, lab, fmt in meas:
+            if m not in Wd:
+                continue
+            rows.append(lab + " & " + " & ".join(_rng(Wd[Wd.network == n][m], fmt) for n, _ in cols) + " \\\\")
+        seeds = Wd.groupby("network").seed.nunique()
+        put("tab_worlds", tex_table(
+            "tab:worlds", "Three worlds in the closed loop at the end of the data: popularity only, all features, fit "
+            "only (the \\texttt{has\\_deg} threshold and the visibility terms kept), and, for the appendix, fit only "
+            "with the fit weights multiplied by $k$. Coefficients of the full hinge model, the other groups set to "
+            "zero. Mean over seeds, range in parentheses (seeds: " + ", ".join(f"{lab} {seeds.get(n, 0)}" for n, lab in
+                                                                           cols[:4]) + "). Welfare relative to world 2.",
+            "l" + "r" * len(cols), "& " + " & ".join(lab for _, lab in cols), rows, size="\\footnotesize"))
+        for n, nm in [("W_POP", "Pop"), ("PF_BASE", "All"), ("W_FIT", "Fit"), ("W_FITX", "FitX"), ("REAL", "Real")]:
+            g = Wd[Wd.network == n]
+            if g.empty:
+                continue
+            macro(f"world{nm}Top", f3(g.top10.mean()))
+            macro(f"world{nm}Eff", cnt(g.eff_parents.mean()))
+            macro(f"world{nm}Young", f3(g.share_young90.mean()))
+            for col, mn in [("d_stay_real_pp", "Stay"), ("d_child_real_pct", "Child")]:
+                if col in g and g[col].notna().any():
+                    macro(f"world{nm}{mn}", sgn(g[col].mean()))
+    if (T / "v2m_popweight.csv").exists():
+        P = rd("v2m_popweight")
+        P = P[P.until == "full"]
+        meas = [("top10", f3), ("eff_parents", cnt), ("share_young90", f3), ("d_stay_real_pp", sgn), ("d_child_real_pct", sgn)]
+        rows = []
+        for fs, lab in [("F05", "Fit $\\times 0.5$"), ("F1", "Fit $\\times 1$"), ("F2", "Fit $\\times 2$"),
+                        ("F4", "Fit $\\times 4$"), ("FK", "Fit $\\times k$"), ("Q", "Quality upper bound (hub FE)")]:
+            if not (P.fit_scale == fs).any():
+                continue
+            rows.append(f"\\multicolumn{{6}}{{l}}{{\\emph{{{lab}}}}} \\\\")
+            for c, g in P[P.fit_scale == fs].groupby("c"):
+                rows.append(f"\\quad $c = {c:.2f}$ & " + " & ".join(_rng(g[m], fmt) for m, fmt in meas) + " \\\\")
+        put("tab_popweight", tex_table(
+            "tab:popweight", "Popularity-weight scan in the closed loop at the end of the data: the social popularity "
+            "signals (counts, momentum, brand, co-use) multiplied by $c$, the threshold and visibility terms, "
+            "self-supply and habit unchanged, fit multiplied by 1 or $k$; $c = 1$ with fit $\\times 1$ is world 2. Mean "
+            "over seeds, range in parentheses. Welfare relative to world 2.",
+            "lrrrrr", "& Top-10 & Eff.\\ parents & Share $<$ 90 days & Stay (pp) & Child (\\%)", rows,
+            size="\\footnotesize"))
+        S = rd("v2m_popweight_summary")
+        for _, r in S[S.until == "full"].iterrows():
+            nm = {"F05": "Half", "F1": "One", "F2": "Two", "F4": "Four", "FK": "K", "Q": "Q"}[r.fit_scale]
+            macro(f"pwBestStay{nm}", f2(r.c_best_stay_real))
+            macro(f"pwBestChild{nm}", f2(r.c_best_child_real))
+            for w in (0.0, 0.5, 1.0, 2.0):
+                macro(f"pwBestS{nm}{str(w).replace('.', 'p')}", f2(r[f"c_best_S_omega{w}"]))

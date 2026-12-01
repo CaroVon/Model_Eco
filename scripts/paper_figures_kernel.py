@@ -4,6 +4,9 @@ fig_kernel     f(d) and g(r): linear, hinge (all data) and fine steps (50% autho
 fig_boxcox     profile log-likelihood over the Box-Cox curvature lambda                         (Section 6.2)
 fig_typekernel implied f(d) by author type (hinge, 50% subsample)                              (Section 6.4)
 fig_traj       real vs closed loops of the linear, hinge and Box-Cox kernels, 5 seeds (range)    (Section 7.1)
+fig_worlds     three worlds (+ appendix 3x): quarterly top-10 vs the real network, seed range      (Section 4, new)
+fig_worlds_bars ecosystem and welfare measures of the worlds, small multiples                    (Section 4, new)
+fig_popweight_curves / _frontier / _surface / _bytype, fig_child_outcome: popularity-weight scan (Section 5, new)
 fig_phase      phase diagram: trajectories by kernel scale c, two kernels                       (Section 7.2)
 fig_phase_sum  phase diagram summary: end level and direction against c                         (Section 7.2)
 Colours: categorical slots of the dataviz reference palette in fixed order (linear = blue, hinge = green, steps =
@@ -84,6 +87,239 @@ def fig_traj(save, outs):
     ax.grid(axis="y")
     ax.legend(frameon=False, fontsize=6.5, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.3))
     save(fig, "fig_traj", outs)
+
+
+# worlds: one fixed colour per world (categorical slots in fixed order); the real network near-black dashed
+WORLD_STYLE = {"W_POP": (C[0], "1: popularity only"), "PF_BASE": (C[2], "2: all features"),
+               "W_FIT": (C[3], "3: fit only"), "W_FITX": (C[1], "3x: fit only, fit $\\times k$ (appendix)")}
+
+
+def fig_worlds(save, outs):
+    """Quarterly cumulative top-10 share of each world's closed loop (mean; band = range over seeds) against the real
+    network, one panel per world (v2m_worlds_traj)."""
+    D = pd.read_csv(T / "v2m_worlds_traj.csv")
+    real = D[D.network == "REAL"].set_index("quarter").top10
+    q = list(real.index)
+    x = np.arange(len(q))
+    fig, axes = plt.subplots(2, 2, figsize=(W, 3.9), sharex=True, sharey=True)
+    for ax, (net, (col, lab)) in zip(axes.ravel(), WORLD_STYLE.items()):
+        P = D[D.network == net].pivot_table(index="quarter", columns="seed", values="top10").reindex(q)
+        ax.fill_between(x, P.min(axis=1), P.max(axis=1), color=col, alpha=0.18, lw=0)
+        ax.plot(x, P.mean(axis=1), color=col, lw=2, label=f"closed loop ({P.shape[1]} seeds)")
+        ax.plot(x, real, color=INK, lw=1.6, ls="--", label="real network")
+        e = P.iloc[-1]
+        ax.set_title(f"World {lab}", loc="left", fontsize=8)
+        ax.text(len(q) - 1, 0.58, f"end {e.mean():.3f}, {P.shape[1]} seeds (real {real.iloc[-1]:.3f})", ha="right", va="top", fontsize=6.5,
+                color=MUTED)
+        ax.grid(axis="y")
+        ax.set_ylim(0, 0.6)
+    for ax in axes[1]:
+        quarters_axis(ax, q)
+    for ax in axes[:, 0]:
+        ax.set_ylabel("Top-10 share")
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    from matplotlib.lines import Line2D
+    fig.legend([Line2D([], [], color=MUTED, lw=2), Line2D([], [], color=INK, lw=1.6, ls="--")],
+               ["closed loop: mean, band = range over seeds", "real network"], frameon=False, fontsize=6.5, ncol=2,
+               loc="lower center")
+    save(fig, "fig_worlds", outs)
+
+
+def fig_worlds_bars(save, outs):
+    """Ecosystem and developer-welfare measures of the worlds at the full horizon, one small multiple per measure
+    (mean over seeds; whisker = range over seeds; real network where defined) (v2m_worlds)."""
+    D = pd.read_csv(T / "v2m_worlds.csv")
+    D = D[D.until == "full"]
+    order = ["W_POP", "PF_BASE", "W_FIT", "W_FITX", "REAL"]
+    meas = [("eff_parents", "Effective parents (log)", True), ("org_top10", "Org. top-10 share", False),
+            ("share_young90", "Share to models < 90 days", False), ("d_stay_real_pp", "Stay rate vs world 2 (pp)", False),
+            ("d_child_real_pct", "Child outcome vs world 2 (%)", False), ("cover_stay", "Coverage (real data)", False)]
+    fig, axes = plt.subplots(2, 3, figsize=(W, 3.4), sharey=True)
+    axes = axes.ravel()
+    y = np.arange(len(order))
+    for ax, (m, lab, logx) in zip(axes, meas):
+        for i, net in enumerate(order):
+            v = D[D.network == net][m].dropna()
+            if v.empty:
+                continue
+            col = INK if net == "REAL" else WORLD_STYLE[net][0]
+            ax.barh(i, v.mean(), height=0.62, color=col, alpha=0.9 if net != "REAL" else 0.55)
+            if len(v) > 1:
+                ax.errorbar(v.mean(), i, xerr=[[v.mean() - v.min()], [v.max() - v.mean()]], fmt="none", ecolor=INK,
+                            lw=0.8, capsize=1.5)
+        if logx:
+            ax.set_xscale("log")
+        else:
+            ax.axvline(0, color=MUTED, lw=0.6)
+        ax.set_title(lab, fontsize=7, loc="left")
+        ax.grid(axis="x")
+        ax.tick_params(labelsize=6.5)
+    for ax in (axes[0], axes[3]):
+        ax.set_yticks(y)
+        ax.set_yticklabels(["1: popularity only", "2: all features", "3: fit only", "3x: fit $\\times k$", "Real"], fontsize=6.5)
+    axes[0].invert_yaxis()
+    fig.tight_layout(w_pad=0.6, h_pad=0.8)
+    save(fig, "fig_worlds_bars", outs)
+
+
+# popularity-weight scan: fit scale f is ordinal -> one-hue ramp (blue steps 250 ... 650); quality upper bound orange
+PW_FIT_STYLE = [("F05", "#84b9f3", "fit $\\times 0.5$"), ("F1", "#519ced", "fit $\\times 1$"), ("F2", "#257de0", "fit $\\times 2$"),
+                ("F4", "#1b64be", "fit $\\times 4$"), ("FK", "#0f4a96", "fit $\\times k$")]
+PW_Q_STYLE = ("Q", C[1], "quality upper bound (hub FE)")
+
+
+def _pw(until):
+    D = pd.read_csv(T / "v2m_popweight.csv")
+    return D[D.until == until]
+
+
+def fig_popweight_curves(save, outs, until="full"):
+    """Popularity-weight scan: each measure against c, one line per fit scale (ordinal ramp) and the quality upper
+    bound (dashed); band = range over seeds; vertical line at c = 1 (world 2) (v2m_popweight)."""
+    D = _pw(until)
+    meas = [("d_stay_real_pp", "Stay rate vs world 2 (pp)"), ("d_child_real_pct", "Child outcome vs world 2 (%)"),
+            ("eff_parents", "Effective parents (log)"), ("share_young90", "Share to models < 90 days"),
+            ("cover_stay", "Coverage (real data)"), ("top10", "Top-10 share")]
+    fig, axes = plt.subplots(2, 3, figsize=(W, 3.8), sharex=True)
+    for ax, (m, lab) in zip(axes.ravel(), meas):
+        for fs, col, flab in PW_FIT_STYLE + [PW_Q_STYLE]:
+            G = D[D.fit_scale == fs].groupby("c")[m]
+            if not len(G):
+                continue
+            mu = G.mean()
+            ax.plot(mu.index, mu.values, "--" if fs == "Q" else "-", color=col, lw=1.5, marker="o", ms=2.5, label=flab)
+            ax.fill_between(mu.index, G.min().values, G.max().values, color=col, alpha=0.12, lw=0)
+        ax.axvline(1.0, color=MUTED, lw=0.7)
+        if m == "eff_parents":
+            ax.set_yscale("log")
+        ax.set_title(lab, fontsize=6.5, loc="left")
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6)
+    for ax in axes[1]:
+        ax.set_xlabel("Popularity weight $c$ (1 = world 2)", fontsize=7)
+    h, l = axes[0, 0].get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    fig.legend(h, l, frameon=False, fontsize=6.5, ncol=3, loc="lower center")
+    save(fig, "fig_popweight_curves", outs)
+
+
+def fig_popweight_frontier(save, outs, until="full"):
+    """Frontier: diversity (effective parents, log) against developer welfare (real stay rate of the chosen parents vs
+    world 2), one point per c, one line per fit scale; whiskers = seed range; c labelled on the fit x 1 line; the real
+    network's diversity as a vertical dashed line (v2m_popweight, v2m_worlds)."""
+    D = _pw(until)
+    R = pd.read_csv(T / "v2m_worlds.csv")
+    real_eff = R[(R.network == "REAL") & (R.until == until)].eff_parents.iloc[0]
+    fig, ax = plt.subplots(figsize=(W * 0.75, 3.0))
+    for fs, col, flab in PW_FIT_STYLE + [PW_Q_STYLE]:
+        G = D[D.fit_scale == fs].groupby("c")
+        if not len(G):
+            continue
+        mx, my = G.eff_parents.mean(), G.d_stay_real_pp.mean()
+        ax.plot(mx.values, my.values, "--" if fs == "Q" else "-", color=col, lw=1.4, marker="o", ms=3, label=flab)
+        ax.errorbar(mx.values, my.values, yerr=[my - G.d_stay_real_pp.min(), G.d_stay_real_pp.max() - my], fmt="none",
+                    ecolor=col, lw=0.5, alpha=0.6)
+        if fs == "F1":
+            for c in mx.index:
+                ax.annotate(f"{c:g}", (mx[c], my[c]), textcoords="offset points", xytext=(3, 3), fontsize=5.5, color=MUTED)
+    ax.axvline(real_eff, color=INK, ls="--", lw=1, label="real network (diversity)")
+    ax.axhline(0, color=MUTED, lw=0.6)
+    ax.set_xscale("log")
+    ax.set_xlabel("Effective parents (diversity, log scale); labels = $c$ on the fit $\\times 1$ line", fontsize=7)
+    ax.set_ylabel("Stay rate of chosen parents vs world 2 (pp)", fontsize=7)
+    ax.grid(axis="y")
+    ax.tick_params(labelsize=6.5)
+    ax.legend(frameon=False, fontsize=6, loc="upper left", bbox_to_anchor=(1.0, 1.0))
+    save(fig, "fig_popweight_frontier", outs)
+
+
+def fig_popweight_surface(save, outs, until="full"):
+    """Welfare surface over (c, f): real stay rate and child outcome of the chosen parents vs world 2 (diverging,
+    neutral at 0 = world 2) and diversity (sequential), mean over seeds (v2m_popweight)."""
+    from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+    D = _pw(until)
+    D = D[D.fit_scale != "Q"]
+    fl = [f for f, _, _ in PW_FIT_STYLE if f in set(D.fit_scale)]
+    div = LinearSegmentedColormap.from_list("div", ["#1b64be", "#efefef", "#c0392b"])
+    seq = LinearSegmentedColormap.from_list("seq", ["#cce3fd", "#0e3d7e"])
+    panels = [("d_stay_real_pp", "Stay rate vs world 2 (pp)", div, True), ("d_child_real_pct", "Child outcome vs world 2 (%)", div, True),
+              ("eff_parents", "Effective parents (log)", seq, False)]
+    fig, axes = plt.subplots(1, 3, figsize=(W, 2.2), sharey=True)
+    for ax, (m, lab, cm, diverging) in zip(axes, panels):
+        M = D.groupby(["fit_scale", "c"])[m].mean().unstack("c").reindex(fl)
+        Z = M.to_numpy(float)
+        if m == "eff_parents":
+            Z = np.log10(Z)
+        if diverging:
+            v = np.nanmax(np.abs(Z))
+            im = ax.imshow(Z, cmap=cm, norm=TwoSlopeNorm(0, -v, v), aspect="auto")
+        else:
+            im = ax.imshow(Z, cmap=cm, aspect="auto")
+        for (a, b), z in np.ndenumerate(Z):
+            if np.isfinite(z):
+                if m == "eff_parents":
+                    v_ = 10 ** z
+                    txt = f"{v_ / 1000:.0f}k" if v_ >= 1000 else f"{v_:.0f}"
+                else:
+                    txt = f"{z:.1f}"
+                ax.text(b, a, txt, ha="center", va="center", fontsize=5, color="white" if (m == "eff_parents" and z > 3.5) else INK)
+        ax.set_xticks(range(M.shape[1]))
+        ax.set_xticklabels([f"{c:g}" for c in M.columns], fontsize=6)
+        ax.set_xlabel("$c$", fontsize=7)
+        ax.set_title(lab, fontsize=6.5, loc="left")
+        ax.grid(False)
+        fig.colorbar(im, ax=ax, fraction=0.05, pad=0.02).ax.tick_params(labelsize=5.5)
+    axes[0].set_yticks(range(len(fl)))
+    axes[0].set_yticklabels([dict((f, l) for f, _, l in PW_FIT_STYLE)[f] for f in fl], fontsize=6)
+    fig.tight_layout()
+    save(fig, "fig_popweight_surface", outs)
+
+
+def fig_popweight_bytype(save, outs, until="full"):
+    """Real stay-rate welfare against c by author type of the choosing author, fit x 1 and fit x k
+    (v2m_popweight_bytype)."""
+    B = pd.read_csv(T / "v2m_popweight_bytype.csv")
+    B = B[B.until == until]
+    groups = ["novice individuals", "experienced individuals", "organizations"]
+    fig, axes = plt.subplots(1, 3, figsize=(W, 1.9), sharey=True)
+    for ax, g in zip(axes, groups):
+        for fs, col, flab in [PW_FIT_STYLE[1], PW_FIT_STYLE[4]]:
+            G = B[(B.group == g) & (B.fit_scale == fs)].groupby("c").d_stay_real_pp
+            mu = G.mean()
+            ax.plot(mu.index, mu.values, color=col, lw=1.5, marker="o", ms=2.5, label=flab)
+            ax.fill_between(mu.index, G.min().values, G.max().values, color=col, alpha=0.15, lw=0)
+        ax.axvline(1.0, color=MUTED, lw=0.7)
+        ax.axhline(0, color=MUTED, lw=0.5)
+        ax.set_title(g.capitalize(), fontsize=7, loc="left")
+        ax.set_xlabel("$c$", fontsize=7)
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6)
+    axes[0].set_ylabel("Stay rate vs world 2 (pp)", fontsize=6.5)
+    axes[0].legend(frameon=False, fontsize=6)
+    fig.tight_layout()
+    save(fig, "fig_popweight_bytype", outs)
+
+
+def fig_child_outcome(save, outs):
+    """Child-outcome regression (y_children180 with author FE): coefficients on I_pop and I_match by author subsample
+    and seed, 95% CI (v2m_child_outcome)."""
+    D = pd.read_csv(T / "v2m_child_outcome.csv")
+    fig, axes = plt.subplots(1, 2, figsize=(W, 2.0))
+    for ax, x in zip(axes, ["I_pop", "I_match"]):
+        for j, (fe, col) in enumerate([("month+modality", GRAY), ("month+modality+author", C[0])]):
+            G = D[(D.outcome == "y_children180") & (D.x == x) & (D.fe == fe)].sort_values(["frac", "seed"])
+            pos = np.arange(len(G)) + 0.18 * (j - 0.5)
+            ax.errorbar(pos, G.coef, yerr=1.96 * G.se, fmt="o", ms=3, color=col, lw=0.9, capsize=1.5,
+                        label="author FE" if "author" in fe else "month + modality FE")
+        ax.set_xticks(np.arange(len(G)))
+        ax.set_xticklabels([f"{int(f * 100)}%\ns{s}" for f, s in zip(G.frac, G.seed)], fontsize=6)
+        ax.axhline(0, color=MUTED, lw=0.6)
+        ax.set_title(f"Coefficient on {x.replace('_', ' ')}", fontsize=7, loc="left")
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6.5)
+    axes[0].legend(frameon=False, fontsize=6)
+    fig.tight_layout()
+    save(fig, "fig_child_outcome", outs)
 
 
 def fig_kernel(save, outs):
@@ -222,5 +458,6 @@ def fig_eta(save, outs):
 
 
 def all_figures(save, outs):
-    for f in (fig_puzzle, fig_traj, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock, fig_eta):
+    for f in (fig_worlds, fig_worlds_bars, fig_popweight_curves, fig_popweight_frontier, fig_popweight_surface,
+              fig_popweight_bytype, fig_child_outcome, fig_puzzle, fig_traj, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock, fig_eta):
         f(save, outs)
