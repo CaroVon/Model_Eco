@@ -50,13 +50,39 @@ DAY = 86400
 S_PPS = 300
 NETS = ["SF", "QF", "EST", "SF_FE", "EST_FE", "SF_NOMOM", "SF_CUM", "SUCC_FULL", "SUCC_POP", "SAT_BASE", "SAT_SPL",
         "NP_LIN", "NP_STEPC", "NP_STEPF", "NP_HINGE", "K_LIN", "K_HINGE", "K_HINGE_FE",
-        "PF_BASE", "PF_MATCH2", "PF_BOOST", "PF_DEMOTE", "PF_CAP", "K_BC", "R_LIN", "R_HINGE", "K_RLIN", "K_RHINGE"]
+        "PF_BASE", "PF_MATCH2", "PF_BOOST", "PF_DEMOTE", "PF_CAP", "K_BC", "R_LIN", "R_HINGE", "K_RLIN", "K_RHINGE", "W_POP", "W_FIT", "W_FITX"]
 # R_LIN / R_HINGE: momentum as 1[r > 0] + log r instead of log(1 + r) (v2_mech.py --part rpar -> rpar_fit.pkl, 50%
 # author subsample, seed 0; compare with NP_LIN / NP_HINGE, the log(1 + r) fits on the same subsample)
 R_NETS = {"R_LIN": ("linear, 1[r>0] + log r", "lin_r"), "R_HINGE": ("hinge, 1[r>0] + log r", "hinge_r")}
 # K_RLIN / K_RHINGE: the same on all training first adoptions (--part rpar --fracs 1.0 -> rpar_fit_full.pkl), 5 seeds,
 # compared with K_LIN / K_HINGE (log(1 + r), kernel_fit.pkl)
 KR_NETS = {"K_RLIN": ("linear, 1[r>0] + log r", "lin_r"), "K_RHINGE": ("hinge, 1[r>0] + log r", "hinge_r")}
+# W_*: the three worlds of the paper (2026-12-01). Coefficients of the full hinge model (kernel_fit.pkl K_HINGE), the
+# other groups set to zero (same preferences, other signals ignored); world 2 (all features) is PF_BASE.
+#   W_POP  popularity group of GROUPS5 incl. the hinge terms; quality, match, self-supply and habit set to zero
+#   W_FIT  quality + match, keeping the threshold has_deg, the visibility terms and the missing-signal indicators
+#          (W_FIT_KEEP); adoption counts, momentum, hinge terms, brand, co-use, redistributor, self, habit set to zero
+#   W_FITX W_FIT with the quality and match weights multiplied by k (v2_mech.py --part fit_scale -> fit_scale.pkl):
+#          among visible models fit separates candidates as strongly as the full utility (appendix world)
+W_NETS = ["W_POP", "W_FIT", "W_FITX"]
+W_FIT_KEEP = ["has_deg", "legacy", "log_age", "lquant", "size_na", "txt_na", "bench_na"] + [f"lib_{x}" for x in LIB]
+
+
+def world_weights(feats, coef, world, k_fit=1.0):
+    """Weights over feats for world W_POP / W_FIT from the full-model coefficients {feature: coef}; returns
+    (w, keep_hinge)."""
+    from hfpa.features.groups import GROUPS5
+    if world == "W_POP":
+        keep = set(GROUPS5["pop"])
+    elif world in ("W_FIT", "W_FITX"):
+        keep = set(GROUPS5["qual"]) | set(GROUPS5["match"]) | set(W_FIT_KEEP)
+    else:
+        raise ValueError(world)
+    w = np.array([coef.get(f, 0.0) if f in keep else 0.0 for f in feats])
+    if world == "W_FITX":
+        fit = set(GROUPS5["qual"]) | set(GROUPS5["match"])
+        w = w * np.array([k_fit if f in fit else 1.0 for f in feats])
+    return w, world == "W_POP"
 # PF_*: platform interventions in the closed loop, on the K_HINGE model: MATCH2 = match coefficients x 2; BOOST =
 # +0.5 utility for candidates with fewer than 10 adoptions and younger than 90 days (cold-start exposure); DEMOTE =
 # -0.5 for candidates with 1,000 or more adoptions; CAP = displayed counts capped at d = 100 and r = 30 (log_deg and
@@ -318,6 +344,16 @@ class Grow:
                 if net == "PF_MATCH2":
                     w = w.copy()
                     w[im] *= 2
+        elif net in W_NETS:
+            R = self.kernel_fit["K_HINGE"]
+            c = dict(zip(R["feats"], R["coef"]))
+            k_fit = pickle.load(open(CDIR / "v2_mech" / "fit_scale.pkl", "rb"))["k"] if net == "W_FITX" else 1.0
+            w, keep_hinge = world_weights(self.feats, c, net, k_fit)
+            if keep_hinge:
+                self.basis = (self.BASES["hinge"], np.array([c.get(x, 0.0) for x in self.HINGE]))
+            im = [i for i, f in enumerate(self.feats) if f in GROUPS["match"]]
+            self.wm = np.zeros(len(self.feats))  # base match weights of the full model: chosen_match
+            self.wm[im] = [c.get(self.feats[i], 0.0) for i in im]
         elif net == "K_BC":
             R = self.bc_fit
             c = dict(zip(R["feats"], R["coef"]))
@@ -691,7 +727,7 @@ def check(months):
 
 def simulate(net, seed, save_rows, until=None):
     g = Grow()
-    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_"))) else OUTD
+    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_"))) else OUTD  # W_* full runs: OUTD
     od.mkdir(parents=True, exist_ok=True)
     log(f"=== {net} seed {seed} until {until or 'end'}")
     res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until)

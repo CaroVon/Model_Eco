@@ -1354,6 +1354,98 @@ def part_traj_kernels():
     print(D.groupby(["quarter", "network"]).top10.agg(["mean", "min", "max"]).unstack().round(3).to_string())
 
 
+WORLDS = {"PF_BASE": "2: all features", "W_POP": "1: popularity only", "W_FIT": "3: fit only (threshold kept)",
+          "W_FITX": "3x: fit only, fit weights scaled (appendix)"}
+
+
+def part_fit_scale():
+    """Scale factor of the appendix world W_FITX: on the real training candidate sets, among candidates with d >= 1,
+    k = mean within-set SD of the full hinge utility (K_HINGE, without the -log pi offset) / mean within-set SD of its
+    quality + match index. W_FITX multiplies the quality and match weights of W_FIT by k, so that among visible models
+    fit separates candidates as strongly as the full utility does -> v2_mech/fit_scale.pkl, v2m_fit_scale."""
+    from hfpa.features.groups import GROUPS5
+    rows, ch = load_rows(SPEC, "planA")
+    tr, _ = split(rows, ch)
+    del rows
+    tr = tr[tr.has_deg.to_numpy() > 0].reset_index(drop=True)
+    H = hinge(tr.log_deg.to_numpy(), tr.lrec30.to_numpy())
+    for i, c in enumerate(HINGE):
+        tr[c] = H[:, i]
+    R = pickle.load(open(OUT / "kernel_fit.pkl", "rb"))["K_HINGE"]
+    c = dict(zip(R["feats"], R["coef"]))
+    fit = [f for f in R["feats"] if f in GROUPS5["qual"] + GROUPS5["match"]]
+    I_full = tr[R["feats"]].to_numpy(np.float64) @ R["coef"]
+    I_fit = tr[fit].to_numpy(np.float64) @ np.array([c[f] for f in fit])
+    D = pd.DataFrame({"choice_id": tr.choice_id.to_numpy(), "full": I_full, "fit": I_fit})
+    g = D.groupby("choice_id")
+    sd = g[["full", "fit"]].std().dropna()
+    sd = sd[g.size().reindex(sd.index) >= 2]
+    k = float(sd.full.mean() / sd.fit.mean())
+    out = dict(k=k, sd_full_mean=float(sd.full.mean()), sd_fit_mean=float(sd.fit.mean()),
+               sd_full_median=float(sd.full.median()), sd_fit_median=float(sd.fit.median()),
+               k_median=float(sd.full.median() / sd.fit.median()), sets=len(sd), fit_feats=", ".join(fit))
+    pickle.dump(out, open(OUT / "fit_scale.pkl", "wb"))
+    write(pd.DataFrame([out]), "v2m_fit_scale", "Scale factor of the appendix world W_FITX (fit weights scaled)",
+          "Training first adoptions, candidates with d >= 1, sets with at least 2 such candidates. k = mean within-set "
+          "SD of the full K_HINGE utility / mean within-set SD of its quality + match index.")
+    print(out, flush=True)
+
+
+def part_worlds():
+    """The three worlds of the paper (v2_grow.py W_POP / W_FIT; world 2 = PF_BASE, the full hinge model), every saved
+    run (full horizon in grow/, truncated horizons in grow/mech/) and the real network: concentration (parent and
+    root-organization level), chosen match index and the implied retention change against world 2 (same formula as
+    part_platform_closed), share of first adoptions to models younger than 90 days, flow elasticity at the full
+    horizon -> v2m_worlds (one row per world x horizon x seed); quarterly top-10 trajectories -> v2m_worlds_traj."""
+    from v2_networks import metrics
+    nodes = pd.read_parquet(paths.PROCESSED / "nodes" / "nodes.parquet", columns=["root", "author", "birth"])
+    org = pd.factorize(nodes.author)[0][nodes.root.to_numpy()]
+    birth = nodes.birth.to_numpy(np.float64)
+    ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t"]).set_index("choice_id").t
+    beta_ret, pbar = 0.2209, 0.2825
+    files = []
+    for net in WORLDS:
+        files += [(net, "full", f) for f in sorted(glob.glob(str(OUTD / f"{net}_[0-9].parquet")))]
+        files += [(net, None, f) for f in sorted(glob.glob(str(OUTD / "mech" / f"{net}__*__*.parquet")))]
+    rec, traj, real_done = [], [], set()
+    for net, until, f in files:
+        b = os.path.basename(f)[:-8]
+        if until is None:
+            _, until, sd = b.split("__")
+        else:
+            sd = b.rsplit("_", 1)[1]
+        r = pd.read_parquet(f)
+        t = ch.loc[r.choice_id].to_numpy()
+        lab = [(net, r.sim_parent.to_numpy())] + ([("REAL", r.real_parent.to_numpy())] if until not in real_done else [])
+        real_done.add(until)
+        for name, par in lab:
+            m, mo = metrics(par, t), metrics(org[par], t)
+            young = float(np.mean((t - birth[par]) < 90 * 86400))
+            row = dict(world=WORLDS.get(name, "real"), network=name, until=until, seed=int(sd) if name != "REAL" else 0,
+                       **m, org_top10=mo["top10"], share_young90=young,
+                       chosen_match=float(r.chosen_match.mean()) if name != "REAL" else np.nan,
+                       eta=flow_elasticity(par, t)[0] if until == "full" else np.nan)
+            rec.append(row)
+            if until == "full":
+                traj += [dict(network=name, seed=row["seed"], **x) for x in traj_stats(par, t)]
+    D = pd.DataFrame(rec)
+    base = D[D.network == "PF_BASE"].groupby("until").chosen_match.mean()
+    D["d_retention_pp"] = 100 * beta_ret * (D.chosen_match - D.until.map(base)) * pbar * (1 - pbar)
+    write(D, "v2m_worlds", "Three worlds in the closed loop (hinge kernel, full-model coefficients, other groups set to "
+          "zero): 1 popularity only, 2 all features (PF_BASE), 3 fit only with the has_deg threshold and visibility "
+          "terms kept", "chosen_match = mean match index of the chosen parents under the full model's match weights; "
+          "d_retention_pp = 100 x 0.2209 x (chosen_match - world 2) x p(1-p), p = 0.2825 (same horizon); share_young90 = "
+          "share of first adoptions to parents younger than 90 days; org = author of the lineage root; eta = flow "
+          "elasticity of the head (full horizon).")
+    if traj:
+        write(pd.DataFrame(traj), "v2m_worlds_traj", "Three worlds: quarterly cumulative top-10 share (full horizon)",
+              "Columns as in v2m_phase_traj.")
+    cols = ["top10", "eff_parents", "gini", "tail_alpha", "turnover", "n_parents", "org_top10", "share_young90",
+            "chosen_match", "d_retention_pp", "eta"]
+    print(D.groupby(["until", "network"])[cols].mean().round(3).to_string())
+    print(D[D.network != "REAL"].groupby(["until", "network"]).top10.agg(["min", "max", "size"]).round(3).to_string())
+
+
 def part_rpar_full_nets():
     """Full scale of the momentum-parametrization round: closed loops K_RLIN / K_RHINGE (1[r>0] + log r, full-sample
     fits, 5 seeds) against K_LIN / K_HINGE (log(1 + r)) and REAL: metrics of every seed (v2_networks.metrics) and the
@@ -1459,7 +1551,7 @@ def part_bcgrow():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets", "rpar_full_nets", "bc_ext", "traj_kernels"])
+    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets", "rpar_full_nets", "bc_ext", "traj_kernels", "worlds", "fit_scale"])
     ap.add_argument("--test", choices=["np", "bc", "rank", "conf", "type"])
     ap.add_argument("--fe", action="store_true", help="--part rpar: hub FE versions")
     ap.add_argument("--fracs", type=float, nargs="*", default=[0.1, 0.25, 0.5])
@@ -1484,6 +1576,10 @@ if __name__ == "__main__":
         part_rpar_nets()
     if a.part == "rpar_full_nets":
         part_rpar_full_nets()
+    if a.part == "fit_scale":
+        part_fit_scale()
+    if a.part == "worlds":
+        part_worlds()
     if a.part == "traj_kernels":
         part_traj_kernels()
     if a.part == "bc_ext":
