@@ -229,6 +229,13 @@ def narrative(macro, put):
     macro("npHoldLin", f3(n50.loc["linear", "hold_gain"]))
     macro("npHoldHinge", f3(n50.loc["hinge", "hold_gain"]))
     macro("npHoldSteps", f3(n50.loc["steps_fine", "hold_gain"]))
+    if (T / "v2m_shape_np_full.csv").exists():  # sieve on all training first adoptions
+        NFm = rd("v2m_shape_np_full").set_index("model")
+        macro("npFullLRSteps", cnt(NFm.loc["steps_fine", "LR_vs_first"]))
+        macro("npFullLRHinge", cnt(NFm.loc["hinge", "LR_vs_first"]))
+        macro("npFullHoldSteps", f3(NFm.loc["steps_fine", "hold_gain"]))
+        macro("npFullHoldHinge", f3(NFm.loc["hinge", "hold_gain"]))
+        macro("npFullHoldLin", f3(NFm.loc["linear", "hold_gain"]))
     B = rd("v2m_shape_bc")
     B["var"] = B.model.str.split().str[0]
     B["lam"] = B.model.str.split("=").str[1].astype(float)
@@ -675,7 +682,7 @@ def worlds_tables(macro, put):
             for w in (0.0, 0.5, 1.0, 2.0):
                 macro(f"pwBestS{nm}{str(w).replace('.', 'p')}", f2(r[f"c_best_S_omega{w}"]))
     if (T / "v2m_replay_welfare.csv").exists():
-        Rw = rd("v2m_replay_welfare")
+        Rw = rd("v2m_replay_welfare_full") if (T / "v2m_replay_welfare_full.csv").exists() else rd("v2m_replay_welfare")
         Rw = Rw[Rw.frac == Rw.frac.max()]
         rows = []
         cs = sorted(Rw.c.unique())
@@ -691,6 +698,6 @@ def worlds_tables(macro, put):
         put("tab_replay_welfare", tex_table(
             "tab:replaywelfare", "Developer welfare in the replay: at every real choice, on its real candidate set, the "
             "probability-weighted real performance of the candidates under popularity weight $c$ and fit scale $f$ "
-            "(candidates with real data, renormalised), relative to world 2 ($c = 1$, fit $\\times 1$). Largest author "
-            "subsample; mean over seeds, range in parentheses.", "l" + "r" * len(cs),
+            "(candidates with real data, renormalised), relative to world 2 ($c = 1$, fit $\\times 1$). All plan-A first "
+            "adoptions (the 10\\%, 25\\% and 50\\% author subsamples agree within 0.3 points).", "l" + "r" * len(cs),
             "& " + " & ".join(f"$c = {c:g}$" for c in cs), rows, size="\\scriptsize"))

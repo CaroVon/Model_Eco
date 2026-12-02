@@ -301,7 +301,10 @@ def fig_popweight_bytype(save, outs, until="full"):
 
 
 def _replay(frac=None):
+    """Replay welfare: author subsamples plus the full sample (frac = 1) when available."""
     D = pd.read_csv(T / "v2m_replay_welfare.csv")
+    if (T / "v2m_replay_welfare_full.csv").exists():
+        D = pd.concat([D, pd.read_csv(T / "v2m_replay_welfare_full.csv")], ignore_index=True)
     return D if frac is None else D[D.frac == frac]
 
 
@@ -377,6 +380,8 @@ def fig_child_outcome(save, outs):
     """Child-outcome regression (y_children180 with author FE): coefficients on I_pop and I_match by author subsample
     and seed, 95% CI (v2m_child_outcome)."""
     D = pd.read_csv(T / "v2m_child_outcome.csv")
+    if (T / "v2m_child_outcome_full.csv").exists():
+        D = pd.concat([D, pd.read_csv(T / "v2m_child_outcome_full.csv")], ignore_index=True)
     fig, axes = plt.subplots(1, 2, figsize=(W, 2.0))
     for ax, x in zip(axes, ["I_pop", "I_match"]):
         for j, (fe, col) in enumerate([("month+modality", GRAY), ("month+modality+author", C[0])]):
@@ -385,7 +390,7 @@ def fig_child_outcome(save, outs):
             ax.errorbar(pos, G.coef, yerr=1.96 * G.se, fmt="o", ms=3, color=col, lw=0.9, capsize=1.5,
                         label="author FE" if "author" in fe else "month + modality FE")
         ax.set_xticks(np.arange(len(G)))
-        ax.set_xticklabels([f"{int(f * 100)}%\ns{s}" for f, s in zip(G.frac, G.seed)], fontsize=6)
+        ax.set_xticklabels(["all" if f >= 1 else f"{int(f * 100)}%\ns{s}" for f, s in zip(G.frac, G.seed)], fontsize=6)
         ax.axhline(0, color=MUTED, lw=0.6)
         ax.set_title(f"Coefficient on {x.replace('_', ' ')}", fontsize=7, loc="left")
         ax.grid(axis="y")
@@ -398,7 +403,9 @@ def fig_child_outcome(save, outs):
 def fig_kernel(save, outs):
     K = pd.read_csv(T / "v2m_kernel_full.csv").set_index("model")
     N = pd.read_csv(T / "v2m_shape_np.csv")
-    F = N[(N.model == "steps_fine") & (N.frac == 0.5)]
+    NF = T / "v2m_shape_np_full.csv"  # all training first adoptions when available, else the 50% subsample
+    F = pd.read_csv(NF)[lambda x: x.model == "steps_fine"] if NF.exists() else N[(N.model == "steps_fine") & (N.frac == 0.5)]
+    step_lab = "Fine steps (all data)" if NF.exists() else "Fine steps (50% subsample)"
     fig, axes = plt.subplots(1, 2, figsize=(W, 2.2))
     xd = np.linspace(0, np.log(30000), 300)
     xr = np.linspace(0, np.log1p(3000), 300)
@@ -409,9 +416,9 @@ def fig_kernel(save, outs):
     dc = sorted([c for c in F.columns if c.startswith("b_d_bin") and F[c].notna().all()], key=lambda c: int(c.split("_")[-1]))
     rc = sorted([c for c in F.columns if c.startswith("b_r_bin") and F[c].notna().all()], key=lambda c: int(c.split("_")[-1]))
     axes[0].plot([1] + [int(c.split("_")[-1]) for c in dc], [0] + list(F[dc].mean()), "o", ms=3.5, color=STEP,
-                 label="Fine steps (50% subsample)")
+                 label=step_lab)
     axes[1].plot([0.5] + [int(c.split("_")[-1]) for c in rc], [0] + list(F[rc].mean()), "o", ms=3.5, color=STEP,
-                 label="Fine steps (50% subsample)")
+                 label=step_lab)
     axes[0].set_xscale("log"); axes[1].set_xscale("log")
     axes[0].set_xlabel("Cumulative adoptions $d$"); axes[1].set_xlabel("Adoptions in the last 30 days $r$")
     axes[0].set_ylabel("Utility relative to $d = 1$ / $r = 0$")
