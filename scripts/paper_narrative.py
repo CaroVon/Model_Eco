@@ -701,3 +701,83 @@ def worlds_tables(macro, put):
             "(candidates with real data, renormalised), relative to world 2 ($c = 1$, fit $\\times 1$). All plan-A first "
             "adoptions (the 10\\%, 25\\% and 50\\% author subsamples agree within 0.3 points).", "l" + "r" * len(cs),
             "& " + " & ".join(f"$c = {c:g}$" for c in cs), rows, size="\\scriptsize"))
+    new_narrative_macros(macro, rd, sgn)
+
+
+def new_narrative_macros(macro, rd, sgn):
+    """Macros quoted in the restructured main text (2026-12-02): worlds, replay welfare, closed-loop diversity along
+    the popularity weight, child-outcome regression, momentum-parametrization robustness, fit scale."""
+    pct = lambda x: f"{x:.1f}"
+    if (T / "v2m_worlds.csv").exists():
+        W = rd("v2m_worlds")
+        W = W[W.until == "full"]
+        for n, nm in [("W_POP", "Pop"), ("PF_BASE", "All"), ("W_FIT", "Fit"), ("W_FITX", "FitX"), ("REAL", "Real")]:
+            g = W[W.network == n]
+            if g.empty:
+                continue
+            macro(f"world{nm}Org", f3(g.org_top10.mean()))
+            macro(f"world{nm}Gini", f3(g.gini.mean()))
+            macro(f"world{nm}Seeds", str(g.seed.nunique()))
+            if n != "REAL":
+                macro(f"world{nm}TopSd", f3(g.top10.std()) if len(g) > 1 else "--")
+                macro(f"world{nm}Match", f2(g.chosen_imatch.mean()))
+            macro(f"world{nm}Cover", pc(g.cover_stay.mean(), 0))
+    if (T / "v2m_replay_welfare_full.csv").exists():
+        R = rd("v2m_replay_welfare_full")
+        F1 = R[R.fit_scale == "F1"].set_index("c")
+        for c, nm in [(0.0, "Zero"), (0.5, "Half"), (0.75, "ThreeQ"), (1.25, "OneQ"), (1.5, "OneHalf")]:
+            macro(f"rpStay{nm}", sgn(F1.loc[c, "d_stay_pp"]))
+            macro(f"rpChild{nm}", sgn(F1.loc[c, "d_child_pct"]))
+            macro(f"rpMass{nm}", pc(F1.loc[c, "mass_stay"], 0))
+        macro("rpMassOne", pc(F1.loc[1.0, "mass_stay"], 0))
+        b = F1.loc[1.0]
+        macro("rpRealStay", sgn(100 * (b.real_stay_cov - b.w_stay_cov)))
+        macro("rpRealChild", sgn(100 * (b.real_child_cov - b.w_child_cov)))
+        macro("rpBaseStay", pc(b.w_stay_cov, 1))
+        fk = R[(R.fit_scale == "FK") & (R.c == 1.0)].iloc[0]
+        macro("rpFitKStay", sgn(fk.d_stay_pp))
+        macro("rpFitKChild", sgn(fk.d_child_pct))
+        BT = rd("v2m_replay_welfare_bytype_full")
+        BT = BT[BT.fit_scale == "F1"].set_index(["group", "c"])
+        for g, nm in [("novice individuals", "Nov"), ("experienced individuals", "Exp"), ("organizations", "Org")]:
+            macro(f"rp{nm}StayZero", sgn(BT.loc[(g, 0.0), "d_stay_pp"]))
+            macro(f"rp{nm}StayOneHalf", sgn(BT.loc[(g, 1.5), "d_stay_pp"]))
+    if (T / "v2m_popweight.csv").exists():
+        P = rd("v2m_popweight")
+        P = P[(P.until == "full") & (P.fit_scale == "F1")].groupby("c")[["eff_parents", "share_young90", "top10"]].mean()
+        for c, nm in [(0.0, "Zero"), (0.5, "Half"), (0.75, "ThreeQ"), (1.0, "One"), (1.25, "OneQ"), (1.5, "OneHalf")]:
+            macro(f"pwEff{nm}", cnt(P.loc[c, "eff_parents"]))
+            macro(f"pwYoung{nm}", f2(P.loc[c, "share_young90"]))
+            macro(f"pwTop{nm}", f2(P.loc[c, "top10"]))
+    if (T / "v2m_child_outcome_full.csv").exists():
+        C = rd("v2m_child_outcome_full")
+        C = C[C.outcome == "y_children180"].set_index(["fe", "x"])
+        for fe, nm in [("month+modality+author", "FE"), ("month+modality", "NoFE")]:
+            for x, xn in [("I_pop", "Pop"), ("I_match", "Match")]:
+                macro(f"child{xn}{nm}", f"{C.loc[(fe, x), 'coef']:.4f}".replace("-", "$-$"))
+                macro(f"child{xn}{nm}Se", f"{C.loc[(fe, x), 'se']:.4f}")
+        macro("childN", cnt(C.n.iloc[0]))
+    if (T / "v2m_parent_outcomes.csv").exists():
+        PO = rd("v2m_parent_outcomes").set_index("outcome")
+        macro("poStayMean", f3(PO.loc["stay", "mu"]))
+        macro("poStayN", cnt(PO.loc["stay", "n_obs"]))
+    if (T / "v2m_rpar_full.csv").exists():
+        RP = rd("v2m_rpar_full").set_index("model")
+        h, l = RP.loc["hinge, 1[r>0] + log r"], RP.loc["linear, 1[r>0] + log r"]
+        macro("rparTakeoffHinge", f2(h.e_share_takeoff))
+        macro("rparHeadHinge", f2(h.e_share_head))
+        macro("rparRhoHinge", f2(h.rho_share))
+        macro("rparDllHinge", cnt(h.dll_vs_log1p))
+        macro("rparDllLin", cnt(l.dll_vs_log1p))
+        if (T / "v2m_rpar_fe_full.csv").exists():
+            macro("rparTakeoffFE", f2(rd("v2m_rpar_fe_full").set_index("model").loc["hinge, 1[r>0] + log r", "e_share_takeoff"]))
+    if (T / "v2m_rpar_full_nets.csv").exists():
+        RN = rd("v2m_rpar_full_nets").groupby("network")[["top10", "eta"]].mean()
+        macro("rparLinTop", f3(RN.loc["K_RLIN", "top10"]))
+        macro("rparLinEta", f2(RN.loc["K_RLIN", "eta"]))
+        macro("rparHingeTop", f3(RN.loc["K_RHINGE", "top10"]))
+        macro("rparHingeEta", f2(RN.loc["K_RHINGE", "eta"]))
+    fs = paths.PROCESSED / "choices" / "v2_pps" / "v2_mech" / "fit_scale.pkl"
+    if fs.exists():
+        import pickle
+        macro("fitK", f2(pickle.load(open(fs, "rb"))["k"]))
