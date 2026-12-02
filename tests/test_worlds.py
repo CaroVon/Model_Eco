@@ -69,3 +69,14 @@ def test_eb_shrink():
     assert v[0] == 0.5                                # no observations: the prior mean
     assert 0.5 < v[1] < 1.0                           # mean 1.0 with 10 observations: shrunk toward 0.5
     assert abs(v[2] - 1.0) < 0.01                     # many observations: close to the raw mean
+
+
+def test_replay_weights_scale_hinge():
+    from v2_mech import HINGE, replay_weights
+    feats = FEATS + HINGE
+    coef = {**COEF, **{h: 0.5 for h in HINGE}}
+    w = dict(zip(feats, replay_weights(feats, coef, 0.25, 2.0)))
+    for h in HINGE:
+        assert w[h] == 0.125, h
+    assert w["log_deg"] == COEF["log_deg"] * 0.25 and w["has_deg"] == COEF["has_deg"]
+    assert w["txt_sim"] == COEF["txt_sim"] * 2.0

@@ -300,6 +300,79 @@ def fig_popweight_bytype(save, outs, until="full"):
     save(fig, "fig_popweight_bytype", outs)
 
 
+def _replay(frac=None):
+    D = pd.read_csv(T / "v2m_replay_welfare.csv")
+    return D if frac is None else D[D.frac == frac]
+
+
+def fig_replay_curves(save, outs):
+    """Replay developer welfare against c, one line per fit scale (ordinal ramp) and the quality upper bound
+    (dashed): mean over the 50% subsamples, band = range over all author subsamples (10/25/50%, 2 seeds), i.e. the
+    stability across tiers; probability mass on candidates with real data (v2m_replay_welfare)."""
+    D = _replay()
+    meas = [("d_stay_pp", "Stay rate vs world 2 (pp)"), ("d_child_pct", "Child outcome vs world 2 (%)"),
+            ("mass_stay", "Probability on candidates with data")]
+    fig, axes = plt.subplots(1, 3, figsize=(W, 2.2), sharex=True)
+    for ax, (m, lab) in zip(axes, meas):
+        for fs, col, flab in PW_FIT_STYLE + [PW_Q_STYLE]:
+            G = D[D.fit_scale == fs]
+            if G.empty:
+                continue
+            mu = G[G.frac == G.frac.max()].groupby("c")[m].mean()
+            A = G.groupby("c")[m]
+            ax.plot(mu.index, mu.values, "--" if fs == "Q" else "-", color=col, lw=1.5, marker="o", ms=2.5, label=flab)
+            ax.fill_between(mu.index, A.min().values, A.max().values, color=col, alpha=0.12, lw=0)
+        ax.axvline(1.0, color=MUTED, lw=0.7)
+        if m != "mass_stay":
+            ax.axhline(0, color=MUTED, lw=0.5)
+        ax.set_title(lab, fontsize=6.5, loc="left")
+        ax.set_xlabel("$c$", fontsize=7)
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6)
+    h, l = axes[0].get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0.12, 1, 1))
+    fig.legend(h, l, frameon=False, fontsize=6, ncol=6, loc="lower center")
+    save(fig, "fig_replay_curves", outs)
+
+
+def fig_replay_frontier(save, outs):
+    """Frontier combining the two tools: diversity from the closed loop (effective parents at the end, v2m_popweight)
+    against developer welfare from the replay (50% subsamples, v2m_replay_welfare), one line per fit scale; dashed
+    horizontal line = the real choices on the same yardstick; dashed vertical line = the real network's diversity."""
+    D = _replay()
+    D50 = D[D.frac == D.frac.max()].groupby(["fit_scale", "c"])[["d_stay_pp", "d_child_pct", "w_stay_cov",
+                                                                   "w_child_cov", "real_stay_cov", "real_child_cov"]].mean()
+    P = pd.read_csv(T / "v2m_popweight.csv")
+    E = P[P.until == "full"].groupby(["fit_scale", "c"]).eff_parents.mean()
+    R = pd.read_csv(T / "v2m_worlds.csv")
+    real_eff = R[(R.network == "REAL") & (R.until == "full")].eff_parents.iloc[0]
+    base = D50.loc[("F1", 1.0)]
+    fig, axes = plt.subplots(1, 2, figsize=(W, 2.5), sharex=True)
+    for ax, (m, raw, ref, lab) in zip(axes, [("d_stay_pp", "w_stay_cov", "real_stay_cov", "Stay rate vs world 2 (pp)"),
+                                             ("d_child_pct", "w_child_cov", "real_child_cov", "Child outcome vs world 2 (%)")]):
+        for fs, col, flab in PW_FIT_STYLE + [PW_Q_STYLE]:
+            if fs not in D50.index.get_level_values(0):
+                continue
+            y = D50.loc[fs][m]
+            x = E.reindex(pd.MultiIndex.from_product([[fs], y.index])).to_numpy()
+            ax.plot(x, y.values, "--" if fs == "Q" else "-", color=col, lw=1.4, marker="o", ms=2.8, label=flab)
+            if fs == "F1":
+                for xi, (c, yi) in zip(x, y.items()):
+                    ax.annotate(f"{c:g}", (xi, yi), textcoords="offset points", xytext=(3, 2), fontsize=5.5, color=MUTED)
+        ax.axhline(100 * (base[ref] - base[raw]), color=INK, ls="--", lw=0.9, label="real choices")
+        ax.axvline(real_eff, color=INK, ls=":", lw=0.9, label="real diversity")
+        ax.axhline(0, color=MUTED, lw=0.5)
+        ax.set_xscale("log")
+        ax.set_title(lab, fontsize=7, loc="left")
+        ax.set_xlabel("Effective parents in the closed loop (log)", fontsize=6.5)
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6)
+    h, l = axes[0].get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0.14, 1, 1))
+    fig.legend(h, l, frameon=False, fontsize=6, ncol=5, loc="lower center")
+    save(fig, "fig_replay_frontier", outs)
+
+
 def fig_child_outcome(save, outs):
     """Child-outcome regression (y_children180 with author FE): coefficients on I_pop and I_match by author subsample
     and seed, 95% CI (v2m_child_outcome)."""
@@ -459,5 +532,5 @@ def fig_eta(save, outs):
 
 def all_figures(save, outs):
     for f in (fig_worlds, fig_worlds_bars, fig_popweight_curves, fig_popweight_frontier, fig_popweight_surface,
-              fig_popweight_bytype, fig_child_outcome, fig_puzzle, fig_traj, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock, fig_eta):
+              fig_popweight_bytype, fig_child_outcome, fig_replay_curves, fig_replay_frontier, fig_puzzle, fig_traj, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock, fig_eta):
         f(save, outs)

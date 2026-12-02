@@ -674,3 +674,23 @@ def worlds_tables(macro, put):
             macro(f"pwBestChild{nm}", f2(r.c_best_child_real))
             for w in (0.0, 0.5, 1.0, 2.0):
                 macro(f"pwBestS{nm}{str(w).replace('.', 'p')}", f2(r[f"c_best_S_omega{w}"]))
+    if (T / "v2m_replay_welfare.csv").exists():
+        Rw = rd("v2m_replay_welfare")
+        Rw = Rw[Rw.frac == Rw.frac.max()]
+        rows = []
+        cs = sorted(Rw.c.unique())
+        for m, lab in [("d_stay_pp", "Stay rate (pp)"), ("d_child_pct", "Child outcome (\\%)")]:
+            rows.append(f"\\multicolumn{{{len(cs) + 1}}}{{l}}{{\\emph{{{lab}}}}} \\\\")
+            for fs, flab in [("F05", "fit $\\times 0.5$"), ("F1", "fit $\\times 1$"), ("F2", "fit $\\times 2$"),
+                             ("F4", "fit $\\times 4$"), ("FK", "fit $\\times k$"), ("Q", "quality bound")]:
+                g = Rw[Rw.fit_scale == fs].groupby("c")[m]
+                if not len(g):
+                    continue
+                rows.append(f"\\quad {flab} & " + " & ".join(_rng(Rw[(Rw.fit_scale == fs) & (Rw.c == c)][m], sgn) for c in cs)
+                            + " \\\\")
+        put("tab_replay_welfare", tex_table(
+            "tab:replaywelfare", "Developer welfare in the replay: at every real choice, on its real candidate set, the "
+            "probability-weighted real performance of the candidates under popularity weight $c$ and fit scale $f$ "
+            "(candidates with real data, renormalised), relative to world 2 ($c = 1$, fit $\\times 1$). Largest author "
+            "subsample; mean over seeds, range in parentheses.", "l" + "r" * len(cs),
+            "& " + " & ".join(f"$c = {c:g}$" for c in cs), rows, size="\\scriptsize"))

@@ -1727,6 +1727,115 @@ def part_popweight():
     print(pd.DataFrame(summ).to_string())
 
 
+def replay_weights(feats, coef, c, f):
+    """Weights over the kernel-fit features (incl. the hinge terms) for the replay welfare: as
+    v2_grow.popweight_weights, with the hinge terms (social signals) also multiplied by c."""
+    from v2_grow import popweight_weights
+    w = popweight_weights(feats, coef, c, f)
+    return np.array([x * c if feats[i] in HINGE else x for i, x in enumerate(w)])
+
+
+def part_replay_welfare(fracs, seeds):
+    """Developer welfare in the REPLAY (2026-12-01): at every real choice, on its real PPS candidate set and real state,
+    the choice probabilities under the popularity weight c and the fit scale f (same grid as the closed-loop scan,
+    plus the quality upper bound on the hinge + hub FE model), and the probability-weighted REAL performance of the
+    candidates (EB stay rate and child outcome of part_parent_outcomes; leave-one-out for the chosen real parent).
+    Reported: welfare among candidates with real data (renormalised) and the probability mass on them; by author
+    type of the chooser. No state drift, so the wrong-identity problem of the closed loop does not arise ->
+    v2m_replay_welfare[_full], v2m_replay_welfare_bytype[_full]."""
+    from v2_explore import subsample
+    from v2_grow import PW_FITS, PW_SCALES
+    rows, ch = load_rows(SPEC, "planA")
+    H = hinge(rows.log_deg.to_numpy(), rows.lrec30.to_numpy())
+    for i, c in enumerate(HINGE):
+        rows[c] = H[:, i].astype(np.float32)
+    del H
+    K = pickle.load(open(OUT / "kernel_fit.pkl", "rb"))
+    k_fit = pickle.load(open(OUT / "fit_scale.pkl", "rb"))["k"]
+    PO = pd.read_parquet(OUT / "parent_outcomes.parquet").set_index("parent")
+    prior = pickle.load(open(OUT / "parent_outcomes_prior.pkl", "rb"))
+    AT = pd.read_parquet(paths.INTERIM / "v2_author_types.parquet").set_index("author_code").atype.map(AT_GROUPS)
+    grid = [(fs, cs) for fs in PW_FITS for cs in PW_SCALES] + [("Q", cs) for cs in PW_SCALES]
+    out, bt = [], []
+    for fr in fracs:
+        for sd in (seeds if fr < 1 else [0]):
+            R = subsample(rows, ch, fr, sd).sort_values("choice_id", kind="stable").reset_index(drop=True)
+            cid = R.choice_id.to_numpy()
+            starts = np.r_[0, np.flatnonzero(np.diff(cid)) + 1]
+            lens = np.diff(np.r_[starts, len(cid)])
+            ids = cid[starts]
+            grp = ch.author.reindex(ids).map(AT).to_numpy()
+            cand = R.cand_id.to_numpy()
+            chosen = R.chosen.to_numpy() == 1
+            Y = {}
+            for name in ("stay", "child"):
+                pr = prior[name]
+                sm_ = PO[f"{name}_sum"].reindex(cand).fillna(0).to_numpy()
+                n = PO[f"{name}_n"].reindex(cand).fillna(0).to_numpy()
+                own = pd.Series(prior[f"{name}_own"]).reindex(cid).to_numpy()
+                loo = chosen & ~np.isnan(own)
+                sm_ = np.where(loo, sm_ - np.nan_to_num(own), sm_)
+                n = np.where(loo, n - 1, n)
+                Y[name] = (eb_shrink(sm_, n, pr["mu"], pr["sig2"], pr["tau2"]), n > 0)
+            lq = R.log_q.to_numpy(np.float64)
+            fe_id = R.fe.to_numpy()
+            assert K["K_HINGE"]["feats"] == K["K_HINGE_FE"]["feats"]
+            X = R[K["K_HINGE"]["feats"]].to_numpy(np.float64)  # once per subsample (same features in both models)
+            # the real choices on the same yardstick (leave-one-out): reference line
+            ref = {f"real_{nm}_cov": float(np.nanmean(np.where(Y[nm][1] & chosen, Y[nm][0], np.nan)[chosen]))
+                   for nm in ("stay", "child")}
+            for fs, cs in grid:
+                M = K["K_HINGE_FE" if fs == "Q" else "K_HINGE"]
+                coef = dict(zip(M["feats"], M["coef"]))
+                f = k_fit if fs == "FK" else (1.0 if fs == "Q" else PW_FITS[fs])
+                w = replay_weights(M["feats"], coef, float(cs), f)
+                v = X @ w + np.asarray(M["fe"])[fe_id] - lq
+                v = v - np.repeat(np.maximum.reduceat(v, starts), lens)
+                e = np.exp(v)
+                p = e / np.repeat(np.add.reduceat(e, starts), lens)
+                rec = dict(frac=fr, seed=sd, fit_scale=fs, c=float(cs), choices=len(starts), **ref)
+                per = {}
+                for nm, (y, cov) in Y.items():
+                    mass = np.add.reduceat(p * cov, starts)
+                    num = np.add.reduceat(p * cov * y, starts)
+                    per[nm] = (num, mass)
+                    ok = mass > 0
+                    rec[f"w_{nm}_cov"] = float((num[ok] / mass[ok]).mean())  # among candidates with real data
+                    rec[f"mass_{nm}"] = float(mass.mean())
+                rec["p_chosen_real"] = float(np.add.reduceat(p * chosen, starts).mean())
+                out.append(rec)
+                for gname in ("novice individuals", "experienced individuals", "organizations"):
+                    gsel = grp == gname
+                    if gsel.any():
+                        r2 = dict(frac=fr, seed=sd, fit_scale=fs, c=float(cs), group=gname, choices=int(gsel.sum()))
+                        for nm, (num, mass) in per.items():
+                            ok = gsel & (mass > 0)
+                            r2[f"w_{nm}_cov"] = float((num[ok] / mass[ok]).mean())
+                            r2[f"mass_{nm}"] = float(mass[gsel].mean())
+                        bt.append(r2)
+            print(fr, sd, "done", flush=True)
+            del R, X
+    sfx = "_full" if all(f >= 1 for f in fracs) else ""
+    D = pd.DataFrame(out)
+    base = D[(D.fit_scale == "F1") & (D.c == 1.0)].set_index(["frac", "seed"])
+    key = list(zip(D.frac, D.seed))
+    D["d_stay_pp"] = 100 * (D.w_stay_cov - base.w_stay_cov.reindex(key).to_numpy())
+    D["d_child_pct"] = 100 * (D.w_child_cov - base.w_child_cov.reindex(key).to_numpy())
+    write(D, f"v2m_replay_welfare{sfx}", "Developer welfare in the replay: real performance of the parents chosen under "
+          "popularity weight c and fit scale f, at the real states", "w_*_cov = probability-weighted EB real outcome "
+          "among candidates with real data (renormalised), averaged over choices; mass_* = probability on such "
+          "candidates; d_* relative to (F1, c = 1) on the same subsample; real_*_cov = the real choices on the same "
+          "yardstick (leave-one-out); p_chosen_real = probability of the real parent. Q = hinge + hub FE model.")
+    B = pd.DataFrame(bt)
+    bb = B[(B.fit_scale == "F1") & (B.c == 1.0)].set_index(["frac", "seed", "group"])
+    key = list(zip(B.frac, B.seed, B.group))
+    B["d_stay_pp"] = 100 * (B.w_stay_cov - bb.w_stay_cov.reindex(key).to_numpy())
+    B["d_child_pct"] = 100 * (B.w_child_cov - bb.w_child_cov.reindex(key).to_numpy())
+    write(B, f"v2m_replay_welfare_bytype{sfx}", "Replay welfare by author type of the chooser", "As v2m_replay_welfare.")
+    print(D.groupby(["frac", "fit_scale", "c"])[["d_stay_pp", "d_child_pct", "mass_stay", "p_chosen_real"]].mean()
+          .round(3).to_string())
+
+
 def part_rpar_full_nets():
     """Full scale of the momentum-parametrization round: closed loops K_RLIN / K_RHINGE (1[r>0] + log r, full-sample
     fits, 5 seeds) against K_LIN / K_HINGE (log(1 + r)) and REAL: metrics of every seed (v2_networks.metrics) and the
@@ -1832,7 +1941,7 @@ def part_bcgrow():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets", "rpar_full_nets", "bc_ext", "traj_kernels", "worlds", "fit_scale", "child_outcome", "popweight", "parent_outcomes"])
+    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets", "rpar_full_nets", "bc_ext", "traj_kernels", "worlds", "fit_scale", "child_outcome", "popweight", "parent_outcomes", "replay_welfare"])
     ap.add_argument("--test", choices=["np", "bc", "rank", "conf", "type"])
     ap.add_argument("--fe", action="store_true", help="--part rpar: hub FE versions")
     ap.add_argument("--fracs", type=float, nargs="*", default=[0.1, 0.25, 0.5])
@@ -1857,6 +1966,8 @@ if __name__ == "__main__":
         part_rpar_nets()
     if a.part == "rpar_full_nets":
         part_rpar_full_nets()
+    if a.part == "replay_welfare":
+        part_replay_welfare(a.fracs, a.seeds)
     if a.part == "parent_outcomes":
         part_parent_outcomes()
     if a.part == "child_outcome":
