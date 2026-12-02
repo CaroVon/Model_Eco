@@ -23,6 +23,8 @@ def pct(x, d=1):
 
 
 def macro(name, value):
+    # LaTeX control words consist of letters only (a digit would be read as a parameter: "Missing number")
+    assert name.isalpha() and name.isascii(), f"invalid LaTeX macro name: {name!r}"
     MACROS[name] = value
 
 

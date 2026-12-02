@@ -679,8 +679,8 @@ def worlds_tables(macro, put):
             nm = {"F05": "Half", "F1": "One", "F2": "Two", "F4": "Four", "FK": "K", "Q": "Q"}[r.fit_scale]
             macro(f"pwBestStay{nm}", f2(r.c_best_stay_real))
             macro(f"pwBestChild{nm}", f2(r.c_best_child_real))
-            for w in (0.0, 0.5, 1.0, 2.0):
-                macro(f"pwBestS{nm}{str(w).replace('.', 'p')}", f2(r[f"c_best_S_omega{w}"]))
+            for w, wn in ((0.0, "Zero"), (0.5, "Half"), (1.0, "One"), (2.0, "Two")):  # macro names: letters only
+                macro(f"pwBestS{nm}Omega{wn}", f2(r[f"c_best_S_omega{w}"]))
     if (T / "v2m_replay_welfare.csv").exists():
         Rw = rd("v2m_replay_welfare_full") if (T / "v2m_replay_welfare_full.csv").exists() else rd("v2m_replay_welfare")
         Rw = Rw[Rw.frac == Rw.frac.max()]
