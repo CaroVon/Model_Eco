@@ -525,7 +525,7 @@ def fig_eta(save, outs):
     X = pd.read_csv(T / "v2m_eta_trend.csv")
     fig, ax = plt.subplots(figsize=(W * 0.62, 2.4))
     for k, col, mk, lab in [("LIN", LIN, "o", "Linear kernel, scale $c$"), ("HINGE", HIN, "o", "Hinge kernel, scale $c$"),
-                            ("BC", STEP, "s", "Box--Cox kernel"), ("REAL", INK, "*", "Real network")]:
+                            ("BC", STEP, "s", "Box\u2013Cox kernel"), ("REAL", INK, "*", "Real network")]:
         x = X[X.kernel == k]
         ax.scatter(x.eta, x.trend, color=col, marker=mk, s=40 if k in ("BC", "REAL") else 18, label=lab, zorder=3)
     ax.axvline(1, color=MUTED, lw=0.8, ls="--")
@@ -537,7 +537,255 @@ def fig_eta(save, outs):
     save(fig, "fig_eta", outs)
 
 
+def fig_mech_takeoff(save, outs, wide=False):
+    """Mechanism 1: scaled share elasticities of K_HINGE against the popularity weight c (take-off and head, crossing 1
+    at c*), and the closed-loop top-10 share and effective parents along c (fit x 1, full horizon, seed range;
+    v2m_mech_diag_takeoff). Three panels on a shared c axis instead of a dual axis."""
+    D = pd.read_csv(T / "v2m_mech_diag_takeoff.csv")
+    cs = np.linspace(0, 1.5, 61)
+    et, eh = D.e_takeoff_c.iloc[-1] / D.c.iloc[-1], D.e_head_c.iloc[-1] / D.c.iloc[-1]
+    ct, chd = D.c_star_takeoff.iloc[0], D.c_star_head.iloc[0]
+    fig, axes = plt.subplots(1, 3, figsize=(W * 2.45, 1.95) if wide else (W * 1.25, 2.1), sharex=True)
+    ax = axes[0]
+    ax.plot(cs, et * cs, color=C[0], lw=2, label=f"take-off ($1 \\leq d<10$, $r=1$): {et:.2f}$\\,c$")
+    ax.plot(cs, eh * cs, color=C[1], lw=2, label=f"head ($d \\geq 1000$, $r \\geq 30$): {eh:.2f}$\\,c$")
+    ax.axhline(1, color=MUTED, lw=0.8)
+    ax.set_ylabel("Share elasticity × c", fontsize=7)
+    ax.legend(frameon=False, fontsize=5.8, loc="upper left")
+    ax.set_title("(a) Returns to a share", fontsize=7, loc="left")
+    ax = axes[1]
+    ax.fill_between(D.c, D.top10_min, D.top10_max, color=C[2], alpha=0.2, lw=0)
+    ax.plot(D.c, D.top10, "o-", color=C[2], lw=2, ms=3.5)
+    ax.set_ylabel("Top-10 share", fontsize=7)
+    ax.set_title("(b) Concentration (closed loop)", fontsize=7, loc="left")
+    ax = axes[2]
+    ax.fill_between(D.c, D.eff_min, D.eff_max, color=C[2], alpha=0.2, lw=0)
+    ax.plot(D.c, D.eff_parents, "o-", color=C[2], lw=2, ms=3.5)
+    ax.set_yscale("log")
+    ax.set_ylabel("Effective parents (log)", fontsize=7)
+    ax.set_title("(c) Diversity (closed loop)", fontsize=7, loc="left")
+    for i, ax in enumerate(axes):
+        for x, col, lab in ((ct, C[0], f"$c^*$={ct:.2f}"), (chd, C[1], f"{chd:.2f}")):
+            ax.axvline(x, color=col, lw=0.8, ls=":")
+            if i == 0:
+                ax.text(x + 0.02, 0.15, lab, fontsize=5.8, color=MUTED)
+        ax.axvline(1.0, color=INK, lw=0.6, ls="--")
+        ax.set_xlabel("Popularity weight $c$ (1 = estimated)", fontsize=7)
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6.5)
+    fig.tight_layout()
+    save(fig, "fig_mech_takeoff" + ("_wide" if wide else ""), outs)
+
+
+def fig_mech_reuse(save, outs):
+    """Mechanism 2: real stay rate and child outcome of parents by their number of real first adoptions (pooled raw
+    mean as bars, EB parent mean as dots; parents per bin above the bars; v2m_mech_diag_reuse)."""
+    D = pd.read_csv(T / "v2m_mech_diag_reuse.csv")
+    D = D[~D.bin.str.startswith("spearman")]
+    fig, axes = plt.subplots(1, 2, figsize=(W, 2.1))
+    for ax, (nm, lab) in zip(axes, [("stay", "Stay rate (next decision reuses the parent)"),
+                                     ("child", "Child outcome, log(1 + children in 180 d)")]):
+        G = D[D.outcome == nm]
+        x = np.arange(len(G))
+        ax.bar(x, G.raw_mean, color=C[0], width=0.7, label="pooled mean")
+        ax.plot(x, G.eb_mean, "o", color=INK, ms=3.5, label="EB parent mean")
+        for xi, (v, n) in enumerate(zip(G.raw_mean, G.parents)):
+            ax.text(xi, v, f"{n:,}", ha="center", va="bottom", fontsize=5.5, color=MUTED)
+        ax.set_xticks(x)
+        ax.set_xticklabels(G.bin, fontsize=6.5)
+        ax.set_xlabel("Parent's real first adoptions", fontsize=7)
+        ax.set_title(lab, fontsize=7, loc="left")
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6.5)
+        ax.set_ylim(0, G.raw_mean.max() * 1.18)
+    axes[0].legend(frameon=False, fontsize=6, loc="upper left")
+    fig.tight_layout()
+    save(fig, "fig_mech_reuse", outs)
+
+
+def fig_mech_hubshift(save, outs, wide=False):
+    """Mechanism 2 (how c reaches the stay rate): left, the real stay rate of parents by their number of real first
+    adoptions (v2m_mech_diag_reuse); right, the replay probability mass on candidates in each bin at several c (fit x 1,
+    real candidate sets; real choices as dots; v2m_mech_diag_hubmass). Raising c moves probability to the right, onto
+    the super-hubs, the only bin with a markedly higher stay rate."""
+    D = pd.read_csv(T / "v2m_mech_diag_hubmass.csv")
+    labs = ["0", "1-9", "10-30", "30-100", "100-300", "300-1k", ">=1k"]
+    ticks = ["0", "1–9", "10–30", "30–100", "100–300", "300–1k", "≥1k"]
+    x = np.arange(len(labs))
+    fig, axes = plt.subplots(1, 2, figsize=(W * 1.5, 2.15) if wide else (W, 2.1), gridspec_kw={"width_ratios": [1, 1.5]})
+    ax = axes[0]
+    sr = D.drop_duplicates("bin").set_index("bin").stay_rate_bin.reindex(labs)
+    ax.bar(x[1:], sr.iloc[1:], color=[GRAY] * 5 + [C[0]], width=0.7)
+    for xi, v in zip(x[1:], sr.iloc[1:]):
+        ax.text(xi, v, f"{v:.2f}", ha="center", va="bottom", fontsize=6, color=INK)
+    ax.text(0, 0.01, "no\nrecord", ha="center", va="bottom", fontsize=5.5, color=MUTED)
+    ax.set_ylim(0, sr.max() * 1.2)
+    ax.set_title("Real stay rate of the parent", fontsize=7, loc="left")
+    ax = axes[1]
+    cs = [0.0, 0.5, 1.0, 1.5]
+    ramp = ["#c6dbf2", "#7fb0e6", "#2a78d6", "#123f7a"]
+    wd = 0.2
+    for i, (cv, col) in enumerate(zip(cs, ramp)):
+        M = D[(D.scenario == "model") & np.isclose(D.c, cv)].set_index("bin").mass.reindex(labs)
+        ax.bar(x + (i - 1.5) * wd, M, width=wd, color=col, label=f"c = {cv:g}")
+    R = D[D.scenario == "real choices"].set_index("bin").mass.reindex(labs)
+    ax.plot(x, R, "o", color=INK, ms=3, label="real choices")
+    ax.set_title("Where the choice probability goes (replay)", fontsize=7, loc="left")
+    ax.set_ylabel("Share of choice probability", fontsize=6.5)
+    ax.set_ylim(0, 0.74)
+    ax.legend(frameon=False, fontsize=5.5, ncol=3, loc="upper right", columnspacing=0.8, handlelength=1.2)
+    for ax in axes:
+        ax.set_xticks(x)
+        ax.set_xticklabels(ticks, fontsize=6.5)
+        ax.set_xlabel("Parent's real first adoptions", fontsize=7)
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6.5)
+    fig.tight_layout()
+    save(fig, "fig_mech_hubshift_wide" if wide else "fig_mech_hubshift", outs)
+
+
+def fig_mech_crowding(save, outs):
+    """Mechanism 3: child outcome by the number of siblings (other first adoptions of the parent within +-90 days),
+    across choices and within author; slopes on log(1 + siblings) by fixed-effect specification, 95% CI clustered by
+    author (v2m_mech_diag_crowding)."""
+    D = pd.read_csv(T / "v2m_mech_diag_crowding.csv")
+    B, S = D[D.kind == "bin"], D[D.kind != "bin"]
+    fig, axes = plt.subplots(1, 2, figsize=(W, 2.1), gridspec_kw={"width_ratios": [1, 1.1]})
+    ax = axes[0]
+    x = np.arange(len(B))
+    ax.plot(x, B.mean_y, "o-", color=GRAY, lw=2, ms=3.5, label="across choices")
+    ax.plot(x, B.mean_y_within_author, "o-", color=C[0], lw=2, ms=3.5, label="within author")
+    ax.set_xticks(x)
+    ax.set_xticklabels(B.spec, fontsize=6.5)
+    ax.set_xlabel("Siblings within $\pm$90 days", fontsize=7)
+    ax.set_title("Child outcome by siblings", fontsize=7, loc="left")
+    ax.legend(frameon=False, fontsize=6)
+    ax = axes[1]
+    y = np.arange(len(S))[::-1]
+    ax.errorbar(S.coef, y, xerr=1.96 * S.se, fmt="o", color=C[0], ms=3.5, lw=1, capsize=2)
+    ax.axvline(0, color=MUTED, lw=0.7)
+    ax.set_yticks(y)
+    ax.set_yticklabels(S.spec, fontsize=6.5)
+    ax.set_xlabel("Slope on log(1 + siblings), 95% CI", fontsize=7)
+    ax.set_title("Fixed effects", fontsize=7, loc="left")
+    for ax in axes:
+        ax.grid(axis="x" if ax is axes[1] else "y")
+        ax.tick_params(labelsize=6.5)
+    fig.tight_layout()
+    save(fig, "fig_mech_crowding", outs)
+
+
+PARETO_STYLE = {"PF_BOOST": (C[0], "o", "cold-start exposure"), "PF_DEMOTE": (C[1], "o", "demote the head"),
+                "PF_CAP": (C[2], "o", "cap displayed counts"), "PF_MATCH2": (C[3], "o", "match $\\times 2$"),
+                "TF_NOV": (INK, "^", "everyone as novices"), "TF_EXP": (INK, "s", "as experienced"),
+                "TF_ORG": (INK, "D", "as organizations")}
+
+
+def fig_pareto(save, outs, wide=False):
+    """Position test: developer welfare against first-order diversity in the replay (full sample). Line = the
+    popularity-weight frontier (c = 0 ... 1.5, labelled), points = platform interventions at c = 1 and type-anchored
+    choice (full-sample type fits; small-tier T_* if TF_* are missing). Panels: stay and child outcome net of the
+    author (B2), stay from the author-FE retention model (B1) (v2m_pareto)."""
+    P = pd.read_csv(T / "v2m_pareto.csv")
+    if not P.scenario.str.startswith("TF_").any():
+        P["scenario"] = P.scenario.str.replace("^T_", "TF_", regex=True)
+    F = P[P.scenario == "F1"].sort_values("c")
+    panels = [("d_stay_net_pp", "Stay rate, net of the author (pp)"),
+              ("d_child_net_pct", "Child outcome, net of the author (%)"),
+              ("d_stay_b1_pp", "Stay rate, author-FE retention model (pp)")]
+    fig, axes = plt.subplots(1, 3, figsize=(W * 2.35, 2.3) if wide else (W * 1.3, 2.4))
+    for ax, (m, lab) in zip(axes, panels):
+        ax.plot(F.eff_replay, F[m], "-", color=GRAY, lw=2, zorder=1)
+        ax.scatter(F.eff_replay, F[m], s=12, color=GRAY, zorder=2)
+        for _, r in F.iterrows():
+            if r.c in (0.0, 0.5, 1.0, 1.5):
+                ax.annotate(f"c={r.c:g}", (r.eff_replay, r[m]), textcoords="offset points", xytext=(3, 4),
+                            fontsize=5.5, color=MUTED)
+        for sc, (col, mk, name) in PARETO_STYLE.items():
+            G = P[P.scenario == sc]
+            if len(G):
+                ax.scatter(G.eff_replay, G[m], s=26, color=col, marker=mk, edgecolor="white", lw=0.6, zorder=3,
+                           label=name)
+        ax.axhline(0, color=MUTED, lw=0.6)
+        ax.set_xscale("log")
+        ax.set_xlabel("Effective parents (replay, log)", fontsize=7)
+        ax.set_title(lab, fontsize=7, loc="left")
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6.5)
+    h, l = axes[0].get_legend_handles_labels()
+    if wide:
+        fig.legend(h, l, frameon=False, fontsize=6.5, ncol=1, loc="center right")
+        fig.tight_layout(rect=(0, 0, 0.86, 1))
+    else:
+        fig.legend(h, l, frameon=False, fontsize=6, ncol=7, loc="lower center", bbox_to_anchor=(0.5, -0.04))
+        fig.tight_layout(rect=(0, 0.07, 1, 1))
+    save(fig, "fig_pareto" + ("_wide" if wide else ""), outs)
+
+
+TYPE_STYLE = [("PF_BASE", C[2], "world 2 (pooled)"), ("NOV", C[0], "as novices"), ("EXP", C[3], "as experienced"),
+              ("ORG", C[1], "as organizations"), ("REAL", INK, "real")]
+
+
+def fig_types_worlds(save, outs, wide=False):
+    """Type-anchored worlds: (a) each author type's choice model placed on the (c, f) plane (within-set OLS on the
+    pooled social and fit indices, v2m_types_fit_full); (b-d) closed loops in which everyone chooses like one type,
+    full horizon, mean and seed range: top-10 share, effective parents, share to models younger than 90 days
+    (v2m_types_worlds; full-sample fits TF_* if present)."""
+    TFt = pd.read_csv(T / "v2m_types_fit_full.csv")
+    pre = "TF_" if TFt.scenario.str.startswith("TF_").any() else "T_"
+    W_ = pd.read_csv(T / "v2m_types_worlds.csv")
+    W_ = W_[W_.until == "full"]
+    pre_w = "TF_" if W_.network.str.startswith("TF_").any() else "T_"
+    fig, axes = plt.subplots(1, 4, figsize=(W * 2.15, 2.2) if wide else (W * 1.35, 2.2),
+                             gridspec_kw={"width_ratios": [1.15, 1, 1, 1]})
+    ax = axes[0]
+    ax.scatter([1], [1], s=34, color=C[2], zorder=3)
+    ax.annotate("pooled", (1, 1), textcoords="offset points", xytext=(4, -9), fontsize=6, color=MUTED)
+    for key, col, name in TYPE_STYLE[1:4]:
+        r = TFt[TFt.scenario == pre + key]
+        if len(r):
+            r = r.iloc[0]
+            ax.scatter([r.c_ols], [r.f_ols], s=34, color=col, zorder=3)
+            ax.annotate(name.replace("as ", ""), (r.c_ols, r.f_ols), textcoords="offset points", xytext=(4, 3),
+                        fontsize=6, color=MUTED)
+    ax.axvline(1, color=MUTED, lw=0.5, ls=":")
+    ax.axhline(1, color=MUTED, lw=0.5, ls=":")
+    ax.set_xlim(0.6, 1.3)
+    ax.set_ylim(0.6, 1.35)
+    ax.set_xlabel("Popularity weight $c$", fontsize=7)
+    ax.set_ylabel("Fit weight $f$", fontsize=7)
+    ax.set_title("(a) Where each type sits", fontsize=7, loc="left")
+    for ax, (m, lab, logy) in zip(axes[1:], [("top10", "(b) Top-10 share", False),
+                                              ("eff_parents", "(c) Effective parents", True),
+                                              ("share_young90", "(d) Share to models < 90 days", False)]):
+        for i, (key, col, name) in enumerate(TYPE_STYLE):
+            net = key if key in ("PF_BASE", "REAL") else pre_w + key
+            G = W_[W_.network == net][m]
+            if not len(G):
+                continue
+            ax.bar(i, G.mean(), color=col, width=0.7)
+            if len(G) > 1:
+                ax.errorbar(i, G.mean(), yerr=[[G.mean() - G.min()], [G.max() - G.mean()]], color=MUTED, lw=0.8,
+                            capsize=1.5)
+        ax.set_xticks(range(len(TYPE_STYLE)))
+        ax.set_xticklabels([n.replace("world 2 (pooled)", "world 2") for _, _, n in TYPE_STYLE], rotation=35,
+                           ha="right", fontsize=6)
+        if logy:
+            ax.set_yscale("log")
+        ax.set_title(lab, fontsize=7, loc="left")
+    for ax in axes:
+        ax.grid(axis="y")
+        ax.tick_params(labelsize=6.5)
+    fig.tight_layout()
+    save(fig, "fig_types_worlds" + ("_wide" if wide else ""), outs)
+
+
 def all_figures(save, outs):
     for f in (fig_worlds, fig_worlds_bars, fig_popweight_curves, fig_popweight_frontier, fig_popweight_surface,
-              fig_popweight_bytype, fig_child_outcome, fig_replay_curves, fig_replay_frontier, fig_puzzle, fig_traj, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock, fig_eta):
+              fig_popweight_bytype, fig_child_outcome, fig_replay_curves, fig_replay_frontier, fig_puzzle, fig_traj, fig_kernel, fig_boxcox, fig_typekernel, fig_phase, fig_phase_sum, fig_flowstock, fig_eta, fig_mech_takeoff, fig_mech_reuse, fig_mech_crowding):
         f(save, outs)
+    if (T / "v2m_mech_diag_hubmass.csv").exists():
+        fig_mech_hubshift(save, outs)
+    for f in (fig_pareto, fig_types_worlds):  # need v2m_pareto / v2m_types_worlds
+        if (T / ("v2m_pareto.csv" if f is fig_pareto else "v2m_types_worlds.csv")).exists():
+            f(save, outs)
