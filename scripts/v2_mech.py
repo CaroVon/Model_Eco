@@ -1391,7 +1391,7 @@ def part_fit_scale():
     print(out, flush=True)
 
 
-def part_worlds():
+def part_worlds(worlds=None, table="v2m_worlds"):
     """The three worlds of the paper (v2_grow.py W_POP / W_FIT; world 2 = PF_BASE, the full hinge model), every saved
     run (full horizon in grow/, truncated horizons in grow/mech/) and the real network: concentration (parent and
     root-organization level), chosen match index and the implied retention change against world 2 (same formula as
@@ -1403,8 +1403,9 @@ def part_worlds():
     birth = nodes.birth.to_numpy(np.float64)
     ch = pd.read_parquet(CDIR / "decisions.parquet", columns=["choice_id", "t"]).set_index("choice_id").t
     beta_ret, pbar = 0.2209, 0.2825
+    worlds = WORLDS if worlds is None else worlds
     files = []
-    for net in WORLDS:
+    for net in worlds:
         files += [(net, "full", f) for f in sorted(glob.glob(str(OUTD / f"{net}_[0-9].parquet")))]
         files += [(net, None, f) for f in sorted(glob.glob(str(OUTD / "mech" / f"{net}__*__*.parquet")))]
     rec, traj, real_done, real_rows = [], [], set(), []
@@ -1429,7 +1430,7 @@ def part_worlds():
         for name, par in lab:
             m, mo = metrics(par, t), metrics(org[par], t)
             young = float(np.mean((t - birth[par]) < 90 * 86400))
-            row = dict(world=WORLDS.get(name, "real"), network=name, until=until, seed=int(sd) if name != "REAL" else 0,
+            row = dict(world=worlds.get(name, "real"), network=name, until=until, seed=int(sd) if name != "REAL" else 0,
                        **m, org_top10=mo["top10"], share_young90=young,
                        chosen_match=float(r.chosen_match.mean()) if name != "REAL" else np.nan,
                        chosen_ipop=float(r.chosen_ipop.mean()) if name != "REAL" and "chosen_ipop" in r else np.nan,
@@ -1449,7 +1450,7 @@ def part_worlds():
         rb = D[D.network == "PF_BASE"].groupby("until")[["real_stay_cov", "real_child_cov"]].mean()
         D["d_stay_real_pp"] = 100 * (D.real_stay_cov - D.until.map(rb.real_stay_cov))  # observed parents only
         D["d_child_real_pct"] = 100 * (D.real_child_cov - D.until.map(rb.real_child_cov))
-    write(D, "v2m_worlds", "Three worlds in the closed loop (hinge kernel, full-model coefficients, other groups set to "
+    write(D, table, "Three worlds in the closed loop (hinge kernel, full-model coefficients, other groups set to "
           "zero): 1 popularity only, 2 all features (PF_BASE), 3 fit only with the has_deg threshold and visibility "
           "terms kept", "chosen_match = mean match index of the chosen parents under the full model's match weights; "
           "chosen_ipop / chosen_imatch = indices of the linear plan-A model (retention model); d_retention_pp, "
@@ -1458,7 +1459,7 @@ def part_worlds():
           "share of first adoptions to parents younger than 90 days; org = author of the lineage root; eta = flow "
           "elasticity of the head (full horizon).")
     if traj:
-        write(pd.DataFrame(traj), "v2m_worlds_traj", "Three worlds: quarterly cumulative top-10 share (full horizon)",
+        write(pd.DataFrame(traj), f"{table}_traj", "Three worlds: quarterly cumulative top-10 share (full horizon)",
               "Columns as in v2m_phase_traj.")
     cols = ["top10", "eff_parents", "gini", "tail_alpha", "turnover", "n_parents", "org_top10", "share_young90",
             "chosen_ipop", "chosen_imatch", "d_retention_pp", "d_child_pct", "eta"]
@@ -1569,6 +1570,31 @@ def eb_shrink(sum_, n, mu, sig2, tau2):
     return mu + w * (m - mu)
 
 
+def outcome_samples():
+    """Real outcome observations of plan-A first adoptions: stay (the author's next 24h decision uses the same parent,
+    as v2_retention R) and child (y_children180), indexed by choice_id, with parent and author."""
+    from hfpa.v2data import load_choices
+    ch = load_choices(SPEC)
+    d = ch[ch.dfirst24].sort_values(["author", "t"], kind="stable")
+    nxt = d.groupby("author").parent.shift(-1)
+    S = d[d.pair_first & nxt.notna()].assign(stay=lambda x: (nxt.loc[x.index] == x.parent).astype(float))
+    A = child_outcome_data().dropna(subset=["y_children180"])
+    return {"stay": (S, "stay"), "child": (A, "y_children180")}
+
+
+def eb_prior(X, y, key="parent"):
+    """Per-group sums and counts of X[y] and the method-of-moments EB prior: mu = mean, sig2 = pooled within-group
+    variance SS_within / (N - J), tau2 = between-group variance."""
+    g = X.groupby(key)[y]
+    sm_, n = g.sum(), g.size()
+    mu = float(X[y].mean())
+    dev = X[y] - X.groupby(key)[y].transform("mean")
+    sig2 = float((dev ** 2).sum() / max(len(X) - len(n), 1))
+    mbar = sm_ / n
+    tau2 = max(float(np.average((mbar - mu) ** 2, weights=n)) - float(np.average(sig2 / n, weights=n)), 1e-6)
+    return sm_, n, mu, sig2, tau2
+
+
 def part_parent_outcomes():
     """Main developer welfare (2026-12-01): each parent's REAL performance, so that a closed loop is judged by how its
     chosen parents actually did and not by popularity it generated itself. Per parent, over the real plan-A first
@@ -1576,21 +1602,10 @@ def part_parent_outcomes():
     y_children180 of the child. Empirical-Bayes shrinkage (method of moments) toward the overall mean; parents
     without real choices get the mean. Sums and counts are kept for leave-one-out when a simulated choice picks its
     real parent -> v2_mech/parent_outcomes.parquet, parent_outcomes_prior.pkl, v2m_parent_outcomes."""
-    from hfpa.v2data import load_choices
-    ch = load_choices(SPEC)
-    d = ch[ch.dfirst24].sort_values(["author", "t"], kind="stable")
-    nxt = d.groupby("author").parent.shift(-1)
-    S = d[d.pair_first & nxt.notna()].assign(stay=lambda x: (nxt.loc[x.index] == x.parent).astype(float))
-    A = child_outcome_data().dropna(subset=["y_children180"])
+    S = outcome_samples()
     out, prior = [], {}
-    for name, X, y in (("stay", S, "stay"), ("child", A, "y_children180")):
-        g = X.groupby("parent")[y]
-        sm_, n = g.sum(), g.size()
-        mu = float(X[y].mean())
-        dev = X[y] - X.groupby("parent")[y].transform("mean")  # pooled within-parent variance: SS_within / (N - J)
-        sig2 = float((dev ** 2).sum() / max(len(X) - len(n), 1))
-        mbar = sm_ / n
-        tau2 = max(float(np.average((mbar - mu) ** 2, weights=n)) - float(np.average(sig2 / n, weights=n)), 1e-6)
+    for name, (X, y) in S.items():
+        sm_, n, mu, sig2, tau2 = eb_prior(X, y)
         prior[name] = dict(mu=mu, sig2=sig2, tau2=tau2, n_obs=len(X), n_parents=len(n))
         out.append(pd.DataFrame({"parent": n.index, f"{name}_sum": sm_.to_numpy(), f"{name}_n": n.to_numpy(),
                                  f"{name}_eb": eb_shrink(sm_.to_numpy(), n.to_numpy(), mu, sig2, tau2)}))
@@ -1836,6 +1851,525 @@ def part_replay_welfare(fracs, seeds):
           .round(3).to_string())
 
 
+MD_BINS = [0, 10, 30, 100, 300, 1000, np.inf]
+MD_LAB = ["<10", "10-30", "30-100", "100-300", "300-1k", ">=1k"]
+SIB_BINS = [-1, 0, 5, 20, 100, np.inf]
+SIB_LAB = ["0", "1-5", "6-20", "21-100", ">100"]
+
+
+def siblings(A, days=90):
+    """Number of OTHER plan-A first adoptions of the same parent within +-days of each choice."""
+    out = np.zeros(len(A), np.int64)
+    t = A.t.to_numpy(np.int64)
+    w = days * 86400
+    for _, ix in A.groupby("parent").indices.items():
+        tt = t[ix]
+        o = np.argsort(tt, kind="stable")
+        ts = tt[o]
+        cnt = np.searchsorted(ts, ts + w, "right") - np.searchsorted(ts, ts - w, "left") - 1
+        out[ix[o]] = cnt
+    return out
+
+
+def part_mech_diag():
+    """Mechanism diagnostics for the research-story narrative (2026-12-03), from saved outputs only:
+      takeoff  closed-loop concentration along the popularity weight c (v2m_popweight, fit x 1, full horizon, 5 seeds)
+               next to the scaled share elasticities of K_HINGE: c x e^s at take-off (1 <= d < 10, r = 1) and at the
+               head (d >= 1000, r >= 30); c* = 1 / e^s is where the scaled elasticity crosses 1 (increasing returns
+               to a share above it) -> v2m_mech_diag_takeoff
+      reuse    real stay rate and child outcome of parents by their number of real first adoptions (parent_outcomes:
+               raw mean and EB), weighted by observations; Spearman correlations over parents -> v2m_mech_diag_reuse
+      crowding child outcome (y_children180) by the number of siblings (other first adoptions of the same parent
+               within +-90 days): across choices, and within author (author FE; author + month FE) as a slope on
+               log(1 + siblings) with SE clustered by author; binned within-author means -> v2m_mech_diag_crowding
+      discrim  how well the fit signals discriminate within a candidate set (v2x_within, v2m_fit_scale, v2x_ties)
+               -> v2m_mech_diag_discrim"""
+    import statsmodels.api as sm
+    from scipy.stats import spearmanr
+    # ---- takeoff
+    K = pd.read_csv(T / "v2m_kernel_full.csv").set_index("model").loc["K_HINGE"]
+    e_take = K.log_deg_slope_0 + 0.5 * K.lrec30_slope_0
+    e_head = K.log_deg_slope_3 + max(30 / 31 * K.lrec30_slope_3, 0.99 * K.lrec30_slope_3,
+                                     100 / 101 * K.lrec30_slope_4, K.lrec30_slope_4)
+    P = pd.read_csv(T / "v2m_popweight.csv")
+    P = P[(P.fit_scale == "F1") & (P.until == "full")]
+    G = P.groupby("c").agg(top10=("top10", "mean"), top10_min=("top10", "min"), top10_max=("top10", "max"),
+                           eff_parents=("eff_parents", "mean"), eff_min=("eff_parents", "min"),
+                           eff_max=("eff_parents", "max"), share_young90=("share_young90", "mean"),
+                           eta=("eta", "mean"), seeds=("seed", "nunique")).reset_index()
+    G["e_takeoff_c"] = G.c * e_take
+    G["e_head_c"] = G.c * e_head
+    G["c_star_takeoff"] = 1 / e_take
+    G["c_star_head"] = 1 / e_head
+    write(G, "v2m_mech_diag_takeoff", "Mechanism 1 (take-off threshold): concentration along the popularity weight c "
+          "and the scaled share elasticities", f"Closed loop PW_F1_<c>, full horizon, mean and range over seeds. Share "
+          f"elasticity of K_HINGE (d and r up 1%): take-off e^s = {e_take:.3f} (1 <= d < 10, r = 1), head e^s = "
+          f"{e_head:.3f} (d >= 1000, r >= 30). Scaled by c, the take-off elasticity crosses 1 at c* = "
+          f"{1 / e_take:.3f}, the head elasticity at {1 / e_head:.3f}.")
+    print(G.round(3).to_string(), flush=True)
+    # ---- reuse
+    A = child_outcome_data()
+    nfirst = A.parent.value_counts()  # parent popularity = its number of real plan-A first adoptions
+    PO = pd.read_parquet(OUT / "parent_outcomes.parquet")
+    PO["n_first"] = nfirst.reindex(PO.parent).fillna(0).to_numpy()
+    rows = []
+    for name in ("stay", "child"):
+        X = PO.dropna(subset=[f"{name}_n"])
+        X = X[X[f"{name}_n"] > 0]
+        nb = pd.cut(X.n_first, MD_BINS, right=False, labels=MD_LAB)
+        for lab, g in X.groupby(nb, observed=True):
+            n = g[f"{name}_n"]
+            rows.append(dict(outcome=name, bin=lab, parents=len(g), obs=int(n.sum()), share_obs=float(n.sum() / X[f"{name}_n"].sum()),
+                             raw_mean=float(g[f"{name}_sum"].sum() / n.sum()), eb_mean=float(np.average(g[f"{name}_eb"], weights=n))))
+        Xw = X[X[f"{name}_n"] >= 10]
+        rho = spearmanr(Xw.n_first, Xw[f"{name}_sum"] / Xw[f"{name}_n"]).statistic
+        rows.append(dict(outcome=name, bin="spearman(n_first, mean), parents with >= 10 obs", parents=len(Xw),
+                         obs=int(Xw[f"{name}_n"].sum()), share_obs=np.nan, raw_mean=float(rho), eb_mean=np.nan))
+    R = pd.DataFrame(rows)
+    write(R, "v2m_mech_diag_reuse", "Mechanism 2 (super-hub reuse): real stay rate and child outcome of parents by their "
+          "number of real first adoptions", "Bins of n_first = the parent's real plan-A first adoptions. stay: the "
+          "author's next decision uses the parent again; child: log(1 + children within 180 days). obs = outcome "
+          "observations in the bin; raw_mean = pooled mean over them; eb_mean = observation-weighted EB parent mean "
+          "(part_parent_outcomes). Last row per outcome: Spearman correlation of n_first with the parent mean over "
+          "parents with at least 10 observations (raw_mean column).")
+    print(R.round(3).to_string(), flush=True)
+    # ---- crowding
+    A["sib"] = siblings(A)
+    d = A.dropna(subset=["y_children180"]).copy()
+    d["lsib"] = np.log1p(d.sib)
+    rows = []
+    b = pd.cut(d.sib, SIB_BINS, labels=SIB_LAB)
+    yw = demean(d, ["y_children180"], ["author"]).y_children180 + d.y_children180.mean()
+    for lab, g in d.groupby(b, observed=True):
+        rows.append(dict(kind="bin", spec=lab, n=len(g), authors=g.author.nunique(), mean_y=float(g.y_children180.mean()),
+                         mean_y_within_author=float(yw[g.index].mean()), coef=np.nan, se=np.nan))
+    for spec, fes in (("no FE", []), ("author FE", ["author"]), ("author + month FE", ["author", "month"]),
+                      ("parent FE", ["parent"]), ("author + parent FE", ["author", "parent"])):
+        if fes:
+            Z = demean(d, ["y_children180", "lsib"], fes)
+            X_ = Z[["lsib"]]
+        else:
+            Z = d[["y_children180", "lsib"]]
+            X_ = sm.add_constant(Z[["lsib"]])
+        r = sm.OLS(Z.y_children180, X_).fit(cov_type="cluster", cov_kwds={"groups": pd.factorize(d.author)[0]})
+        rows.append(dict(kind="slope on log(1 + siblings)", spec=spec, n=len(d), authors=d.author.nunique(),
+                         mean_y=float(d.y_children180.mean()), mean_y_within_author=np.nan,
+                         coef=float(r.params["lsib"]), se=float(r.bse["lsib"])))
+    Cr = pd.DataFrame(rows)
+    write(Cr, "v2m_mech_diag_crowding", "Mechanism 3 (adopter composition vs crowding): child outcome by the number of "
+          "siblings", "siblings = other plan-A first adoptions of the same parent within +-90 days; outcome = log(1 + "
+          "children within 180 days). Bins: raw mean and within-author mean (author-demeaned + grand mean). Slopes: OLS "
+          "on log(1 + siblings), SE clustered by author. A negative slope across choices that vanishes or reverses within "
+          "author points to who adopts crowded parents (composition), not to crowding itself.")
+    print(Cr.round(4).to_string(), flush=True)
+    # ---- discrimination
+    Wn = pd.read_csv(T / "v2x_within.csv").set_index("group")
+    FS = pd.read_csv(T / "v2m_fit_scale.csv").iloc[0]
+    TI = pd.read_csv(T / "v2x_ties.csv").iloc[0]
+    rows = [dict(measure="within-set SD of the popularity index (median)", value=Wn.loc["pop", "sd_median"], source="v2x_within"),
+            dict(measure="within-set SD of the match index (median)", value=Wn.loc["match", "sd_median"], source="v2x_within"),
+            dict(measure="within-set SD of the quality index (median)", value=Wn.loc["qual", "sd_median"], source="v2x_within"),
+            dict(measure="share of sets with a constant match index", value=Wn.loc["match", "share_constant"], source="v2x_within"),
+            dict(measure="share of sets with a constant quality index", value=Wn.loc["qual", "share_constant"], source="v2x_within"),
+            dict(measure="within-set SD of the full K_HINGE utility (mean)", value=FS.sd_full_mean, source="v2m_fit_scale"),
+            dict(measure="within-set SD of the quality + match index of K_HINGE (mean)", value=FS.sd_fit_mean, source="v2m_fit_scale"),
+            dict(measure="ratio k (fit scale of world 3x)", value=FS.k, source="v2m_fit_scale"),
+            dict(measure="chosen parent at the highest match index (share of choices with a demand signal)", value=TI.chosen_at_max, source="v2x_ties"),
+            dict(measure="random candidate at the highest match index", value=TI.rand_at_max, source="v2x_ties"),
+            dict(measure="share of sets with a tie at the highest match index", value=TI.multi_tie, source="v2x_ties"),
+            dict(measure="candidates tied at the highest match index (mean)", value=TI.ties_mean, source="v2x_ties"),
+            dict(measure="candidates tied at the highest match index (median)", value=TI.ties_median, source="v2x_ties")]
+    write(pd.DataFrame(rows), "v2m_mech_diag_discrim", "Mechanism 4 (weak discrimination of the fit signals): within-set "
+          "variation of fit vs popularity", "Collected from v2x_within (P5 group indices, training first adoptions, PPS "
+          "sets), v2m_fit_scale (K_HINGE, candidates with d >= 1) and v2x_ties (sampled candidates with d > 0 plus the "
+          "chosen parent, choices with a demand signal).")
+
+
+def _ow(z, g):
+    """One-way EB effect (prior mean 0, method of moments) of groups g on z: per-observation fitted effect, sig2, tau2."""
+    n = np.bincount(g).astype(np.float64)
+    m = np.bincount(g, z) / n
+    sig2 = float(((z - m[g]) ** 2).sum() / max(len(z) - len(n), 1))
+    tau2 = max(float(np.average(m ** 2, weights=n) - np.average(sig2 / n, weights=n)), 1e-6)
+    return (tau2 / (tau2 + sig2 / n) * m)[g], sig2, tau2
+
+
+def net_of_author(X, y, n_iter=50, tol=1e-8):
+    """B2 (2026-12-03): the outcome net of the adopting author. Backfitting of an author fixed effect (authors with at
+    least 2 observations; 0 otherwise) and a one-way EB parent effect (author effect from y - mu - parent effect,
+    parent effect from y - mu - author effect) until convergence; returns z = y - author effect (one value per observation) and the variance
+    components. The parent's net outcome is then the ordinary EB parent mean of z (eb_prior / eb_shrink, with
+    leave-one-out), so an author who only adopts one parent contributes through the shrunk author effect."""
+    yv = X[y].to_numpy(np.float64)
+    mu = float(yv.mean())
+    pa, au = pd.factorize(X.parent)[0], pd.factorize(X.author)[0]
+    alpha = np.zeros(len(yv))
+    na = np.bincount(au)
+    multi = na[au] >= 2
+    for it in range(n_iter):
+        # author effect: unshrunk mean for authors with >= 2 observations (fixed effect), 0 for single-observation
+        # authors (2026-12-03: the shrunk author effect collapsed to 0 for the child outcome, tau2_author = 0)
+        r_ = yv - mu - alpha
+        lam = np.where(multi, (np.bincount(au, r_) / na)[au], 0.0)
+        s2a = float(((r_ - lam)[multi] ** 2).sum() / max(multi.sum() - len(np.unique(au[multi])), 1))
+        t2a = float(np.var(lam[multi]))
+        a2, s2p, t2p = _ow(yv - mu - lam, pa)
+        done = np.abs(a2 - alpha).max() < tol
+        alpha = a2
+        if done:
+            break
+    return yv - lam, dict(mu=mu, tau2_author=t2a, sig2_author=s2a, tau2_parent=t2p, sig2=s2p, iters=it + 1, n_obs=len(yv),
+                          n_parents=int(pa.max() + 1), n_authors=int(au.max() + 1))
+
+
+TYPE_NETS = {"T_NOV": "novice individuals", "T_EXP": "experienced individuals", "T_ORG": "organizations"}
+PF_REPLAY = ["PF_BOOST", "PF_DEMOTE", "PF_CAP", "PF_MATCH2"]
+
+
+def part_replay_welfare_b(fracs, seeds, b2_full=False):
+    """Better welfare yardsticks in the REPLAY (2026-12-03; real states, real PPS candidate sets):
+      EB      probability-weighted EB real outcome of the candidates (as --part replay_welfare; full-data parent means)
+      B1      the author-FE retention model applied at the real states: d_stay_b1_pp = 100 p(1-p) (b_pop dE[I_pop] +
+              b_match dE[I_match]) and d_child_b1_pct = 100 (g_pop dE[I_pop] + g_match dE[I_match]), E = expectation
+              over the candidate set under the scenario, I = linear plan-A group indices of the candidate (clogit.pkl,
+              as v2_retention.chosen_indices); captures the match benefit specific to the author-parent pair
+      B2      the parent's real outcome net of the adopting author (net_of_author), estimated on the same author
+              subsample (full sample only with --b2-full); also the one-way EB re-estimated on that subsample
+              (EBsub) so that B2 and EB are compared at equal data
+    Scenarios: popularity weight c x fit scale (F1, FK) as the closed-loop scan; platform interventions PF_* at c = 1
+    (BOOST +0.5 for d < 10 and age < 90 days; DEMOTE -0.5 for d >= 1000; CAP log_deg <= log 100 and lrec30 <=
+    log(1 + 30) before the popularity and hinge terms; MATCH2 match x 2); type-anchored T_* (K_HINGE-form model
+    estimated on one author type, shape_fit_type.pkl 50% seed 0, applied to every chooser). First-order ecosystem
+    measures at the real states (no feedback): effective number of parents of the aggregate choice probability,
+    its top-10 share and the probability on candidates younger than 90 days. By author type of the chooser as
+    well. Placement of each type on the (c, f) plane: within-set OLS of the type utility on the pooled K_HINGE
+    social, fit and rest indices, and within-set SD ratios -> v2m_replay_welfare_b[_full],
+    v2m_replay_welfare_b_bytype[_full], v2m_parent_twfe, v2m_types_fit."""
+    from v2_explore import author_subset, subsample
+    from scipy.stats import spearmanr
+    from v2_grow import PF_SHIFT, PW_FITS, PW_SCALES
+    from hfpa.features.groups import GROUPS
+    rows, ch = load_rows(SPEC, "planA")
+    H = hinge(rows.log_deg.to_numpy(), rows.lrec30.to_numpy())
+    for i, c in enumerate(HINGE):
+        rows[c] = H[:, i].astype(np.float32)
+    del H
+    K = pickle.load(open(OUT / "kernel_fit.pkl", "rb"))
+    M = K["K_HINGE"]
+    feats = list(M["feats"])
+    coef = dict(zip(feats, M["coef"]))
+    fe_u = np.asarray(M["fe"], np.float64)
+    k_fit = pickle.load(open(OUT / "fit_scale.pkl", "rb"))["k"]
+    TF = pickle.load(open(OUT / "shape_fit_type.pkl", "rb"))
+    Cf = pickle.load(open(CDIR / "v2_est" / "clogit.pkl", "rb"))
+    bI = dict(zip(Cf["feats"], Cf["nofe"]["coef"]))
+    w_ipop = np.array([bI.get(f, 0.0) if f in GROUPS["pop"] else 0.0 for f in feats])
+    w_imatch = np.array([bI.get(f, 0.0) if f in GROUPS["match"] else 0.0 for f in feats])
+    wc = welfare_coefs()
+    PO = pd.read_parquet(OUT / "parent_outcomes.parquet").set_index("parent")
+    prior = pickle.load(open(OUT / "parent_outcomes_prior.pkl", "rb"))
+    OS = outcome_samples()
+    AT = pd.read_parquet(paths.INTERIM / "v2_author_types.parquet").set_index("author_code").atype.map(AT_GROUPS)
+    GN = ["novice individuals", "experienced individuals", "organizations"]
+    # weight vectors of the scenarios (hinge terms are columns of X)
+    w0 = replay_weights(feats, coef, 0.0, 0.0)
+    w_soc = replay_weights(feats, coef, 1.0, 0.0) - w0
+    w_fit = replay_weights(feats, coef, 0.0, 1.0) - w0
+    scen = [(fs, float(cs), replay_weights(feats, coef, float(cs), k_fit if fs == "FK" else PW_FITS[fs]), None)
+            for fs in ("F1", "FK") for cs in PW_SCALES]
+    wb = replay_weights(feats, coef, 1.0, 1.0)
+    im = np.array([f in GROUPS["match"] for f in feats])
+    scen += [(pf, 1.0, np.where(im, 2 * wb, wb) if pf == "PF_MATCH2" else wb, pf) for pf in PF_REPLAY]
+    for tn, tg in TYPE_NETS.items():
+        R_ = TF[("type", tg, 0.5, 0)]
+        assert list(R_["feats"]) == feats
+        scen.append((tn, np.nan, np.asarray(R_["coef"], np.float64), "type"))
+    tff = OUT / "shape_fit_type_full.pkl"
+    if tff.exists():  # full-sample type fits (TF_*, approved 2026-12-03)
+        TFF = pickle.load(open(tff, "rb"))
+        for tn, tg in TYPE_NETS.items():
+            R_ = TFF[("type", tg, 1.0, 0)]
+            assert list(R_["feats"]) == feats
+            scen.append(("TF" + tn[1:], np.nan, np.asarray(R_["coef"], np.float64), "type"))
+    ild, ilr, ihd, iag = (feats.index(x) for x in ("log_deg", "lrec30", "has_deg", "log_age"))
+    ih = [feats.index(x) for x in HINGE]
+    out, bt, tw, place = [], [], [], []
+    for fr in fracs:
+        for sd in (seeds if fr < 1 else [0]):
+            R = subsample(rows, ch, fr, sd).sort_values("choice_id", kind="stable").reset_index(drop=True)
+            keep = author_subset(ch, fr, sd)
+            cid = R.choice_id.to_numpy()
+            starts = np.r_[0, np.flatnonzero(np.diff(cid)) + 1]
+            lens = np.diff(np.r_[starts, len(cid)])
+            ids = cid[starts]
+            grp = ch.author.reindex(ids).map(AT).to_numpy()
+            cand = R.cand_id.to_numpy()
+            chosen = R.chosen.to_numpy() == 1
+            Y = {}
+
+            def loo_eb(sm_s, n_s, own_d, pr):
+                sm_ = sm_s.reindex(cand).fillna(0).to_numpy()
+                n = n_s.reindex(cand).fillna(0).to_numpy()
+                own = pd.Series(own_d).reindex(cid).to_numpy()
+                lo = chosen & ~np.isnan(own)
+                sm_ = np.where(lo, sm_ - np.nan_to_num(own), sm_)
+                n = np.where(lo, n - 1, n)
+                return eb_shrink(sm_, n, pr[0], pr[1], pr[2]), n > 0
+            for name in ("stay", "child"):
+                pr = prior[name]
+                Y[f"{name}_eb"] = loo_eb(PO[f"{name}_sum"], PO[f"{name}_n"], prior[f"{name}_own"],
+                                         (pr["mu"], pr["sig2"], pr["tau2"]))
+                if fr < 1 or b2_full:
+                    X_, y = OS[name]
+                    X_ = X_ if keep is None else X_[X_.author.isin(keep)]
+                    sm_, n, mu, sig2, tau2 = eb_prior(X_, y)
+                    Y[f"{name}_ebsub"] = loo_eb(sm_, n, X_[y].to_dict(), (mu, sig2, tau2))
+                    Z = X_[["parent", "author"]].copy()
+                    Z["z"], info = net_of_author(X_, y)
+                    smz, nz, muz, s2z, t2z = eb_prior(Z, "z")
+                    Y[f"{name}_net"] = loo_eb(smz, nz, Z.z.to_dict(), (muz, s2z, t2z))
+                    one = eb_shrink(sm_.to_numpy(), n.to_numpy(), mu, sig2, tau2)
+                    net = eb_shrink(smz.reindex(n.index).to_numpy(), n.to_numpy(), muz, s2z, t2z)
+                    nf = n.to_numpy()
+                    bins = pd.cut(nf, MD_BINS, right=False, labels=MD_LAB)
+                    tw.append(dict(frac=fr, seed=sd, outcome=name, **info, tau2_parent_oneway=tau2, sig2_oneway=sig2,
+                                   corr_w=float(np.corrcoef(one, net)[0, 1]) if len(nf) > 2 else np.nan,
+                                   corr_obs_w=float(pd.DataFrame({"a": one, "b": net}).mul(np.sqrt(nf), axis=0).corr().iloc[0, 1]),
+                                   spearman_n10=float(spearmanr(one[nf >= 10], net[nf >= 10]).statistic),
+                                   **{f"oneway_{b}": float(np.average(one[bins == b], weights=nf[bins == b])) if (bins == b).any() else np.nan for b in MD_LAB},
+                                   **{f"net_{b}": float(np.average(net[bins == b], weights=nf[bins == b])) if (bins == b).any() else np.nan for b in MD_LAB}))
+                    print(tw[-1], flush=True)
+            lq = R.log_q.to_numpy(np.float64)
+            fe_id = R.fe.to_numpy()
+            X = R[feats].to_numpy(np.float64)
+            Xc = X.copy()
+            Xc[:, ild] = np.minimum(Xc[:, ild], np.log(100))
+            Xc[:, ilr] = np.minimum(Xc[:, ilr], np.log1p(30))
+            Xc[:, ih] = hinge(Xc[:, ild], Xc[:, ilr])
+            dd = np.where(X[:, ihd] > 0, np.exp(X[:, ild]), 0)
+            age = np.expm1(X[:, iag])
+            boost = PF_SHIFT * ((dd < 10) & (age < 90))
+            demote = -PF_SHIFT * (dd >= 1000)
+            young = (age < 90).astype(np.float64)
+            Ipop, Imatch = X @ w_ipop, X @ w_imatch
+            ref = {f"real_{nm}": float(np.nanmean(np.where(Y[nm][1] & chosen, Y[nm][0], np.nan)[chosen])) for nm in Y}
+            ref.update(real_ipop=float(Ipop[chosen].mean()), real_imatch=float(Imatch[chosen].mean()))
+
+            def rs(x):
+                return np.add.reduceat(x, starts)
+            # placement of the types on the (c, f) plane (within-set demeaned utilities)
+            def dm(x):
+                return x - np.repeat(rs(x) / lens, lens)
+
+            def sdw(x):
+                return float(np.sqrt(rs(x ** 2) / lens).mean())
+            compd = np.column_stack([dm(X @ w_soc), dm(X @ w_fit), dm(X @ w0)])
+            for fs, cs, w, kind in scen:
+                if (kind == "type" and (fr < 1 or b2_full)) or (fs == "F1" and cs == 1.0):
+                    vd = dm(X @ w)
+                    beta = np.linalg.lstsq(compd, vd, rcond=None)[0]
+                    place.append(dict(frac=fr, seed=sd, scenario=fs if kind == "type" else "pooled (K_HINGE)",
+                                      c_ols=beta[0], f_ols=beta[1], rest_ols=beta[2],
+                                      r2=float(1 - ((vd - compd @ beta) ** 2).sum() / (vd ** 2).sum()),
+                                      sd_social=sdw(dm(X @ np.where(w_soc != 0, w, 0.0))),
+                                      sd_fit=sdw(dm(X @ np.where(w_fit != 0, w, 0.0))), sd_total=sdw(vd)))
+            for fs, cs, w, kind in scen:
+                if kind == "type" and fr >= 1 and not b2_full:  # C at full scale only after approval
+                    continue
+                v = (Xc if kind == "PF_CAP" else X) @ w + fe_u[fe_id] - lq
+                if kind == "PF_BOOST":
+                    v = v + boost
+                elif kind == "PF_DEMOTE":
+                    v = v + demote
+                v = v - np.repeat(np.maximum.reduceat(v, starts), lens)
+                e = np.exp(v)
+                p = e / np.repeat(rs(e), lens)
+                agg = pd.Series(p).groupby(cand).sum().to_numpy()
+                agg = agg / agg.sum()
+                srt = np.sort(agg)[::-1]
+                rec = dict(frac=fr, seed=sd, scenario=fs, c=cs, choices=len(starts), **ref,
+                           eff_replay=float(np.exp(-(agg[agg > 0] * np.log(agg[agg > 0])).sum())),
+                           top10_replay=float(srt[:10].sum()), young90_replay=float(rs(p * young).mean()),
+                           p_chosen_real=float(rs(p * chosen).mean()))
+                EI = {"ipop": rs(p * Ipop), "imatch": rs(p * Imatch)}
+                rec["e_ipop"], rec["e_imatch"] = float(EI["ipop"].mean()), float(EI["imatch"].mean())
+                per = {}
+                for nm, (y, cov) in Y.items():
+                    mass, num = rs(p * cov), rs(p * cov * y)
+                    per[nm] = (num, mass)
+                    ok = mass > 0
+                    rec[f"w_{nm}"] = float((num[ok] / mass[ok]).mean())
+                    rec[f"mass_{nm}"] = float(mass.mean())
+                out.append(rec)
+                for gname in GN:
+                    gs = grp == gname
+                    if gs.any():
+                        r2 = dict(frac=fr, seed=sd, scenario=fs, c=cs, group=gname, choices=int(gs.sum()),
+                                  e_ipop=float(EI["ipop"][gs].mean()), e_imatch=float(EI["imatch"][gs].mean()))
+                        for nm, (num, mass) in per.items():
+                            ok = gs & (mass > 0)
+                            r2[f"w_{nm}"] = float((num[ok] / mass[ok]).mean())
+                            r2[f"real_{nm}"] = float(np.nanmean(np.where(Y[nm][1] & chosen, Y[nm][0], np.nan)[chosen][gs]))
+                        r2["real_ipop"] = float(Ipop[chosen][gs].mean())
+                        r2["real_imatch"] = float(Imatch[chosen][gs].mean())
+                        bt.append(r2)
+            print(fr, sd, "done", flush=True)
+            del R, X, Xc
+    sfx = "_full" if all(f >= 1 for f in fracs) else ""
+    pp = wc["p"] * (1 - wc["p"])
+
+    def deltas(D, keys):
+        base = D[(D.scenario == "F1") & (D.c == 1.0)].set_index(keys)
+        k = list(zip(*[D[x] for x in keys]))
+        for nm in [c[2:] for c in D.columns if c.startswith("w_")]:
+            b = base[f"w_{nm}"].reindex(k).to_numpy()
+            scale = 100.0
+            D[f"d_{nm}" + ("_pp" if nm.startswith("stay") else "_pct")] = scale * (D[f"w_{nm}"] - b)
+            if f"real_{nm}" in D:
+                D[f"dreal_{nm}"] = scale * (D[f"real_{nm}"] - b)
+        dI = D.e_ipop - base.e_ipop.reindex(k).to_numpy()
+        dM = D.e_imatch - base.e_imatch.reindex(k).to_numpy()
+        D["d_stay_b1_pp"] = 100 * pp * (wc["b_pop"] * dI + wc["b_match"] * dM)
+        D["d_child_b1_pct"] = 100 * (wc["g_pop"] * dI + wc["g_match"] * dM)
+        if "real_ipop" in D:
+            rI = D.real_ipop - base.e_ipop.reindex(k).to_numpy()
+            rM = D.real_imatch - base.e_imatch.reindex(k).to_numpy()
+            D["dreal_stay_b1_pp"] = 100 * pp * (wc["b_pop"] * rI + wc["b_match"] * rM)
+            D["dreal_child_b1_pct"] = 100 * (wc["g_pop"] * rI + wc["g_match"] * rM)
+        return D
+    D = deltas(pd.DataFrame(out), ["frac", "seed"])
+    note = ("Replay at the real states. w_<m> = probability-weighted real outcome among candidates with data "
+            "(renormalised), m = stay_eb / child_eb (full-data EB parent means), *_ebsub (one-way EB on the subsample), "
+            "*_net (B2: EB parent mean of the outcome net of the author effect, same subsample); d_* relative to (F1, "
+            "c = 1) on the same subsample, pp for stay, % (x100 log points) for child; dreal_* = the real choices on "
+            "the same yardstick. B1: d_stay_b1_pp, d_child_b1_pct from the change in the expected I_pop / I_match "
+            f"(b_pop = {wc['b_pop']:.4f}, b_match = {wc['b_match']:.4f}, p = {wc['p']:.3f}, g_pop = {wc['g_pop']:.4f}, "
+            f"g_match = {wc['g_match']:.4f}). eff_replay / top10_replay / young90_replay = first-order ecosystem "
+            "measures of the aggregate choice probability (no feedback). PF_* at c = 1; T_* = type-anchored models.")
+    write(D, f"v2m_replay_welfare_b{sfx}", "Replay welfare with three yardsticks (EB parent means, B1 author-FE "
+          "retention conversion, B2 parent outcome net of the author): popularity weight, platform interventions and "
+          "type-anchored choice", note)
+    B = deltas(pd.DataFrame(bt), ["frac", "seed", "group"])
+    write(B, f"v2m_replay_welfare_b_bytype{sfx}", "Replay welfare with three yardsticks, by author type of the chooser",
+          "As v2m_replay_welfare_b, within the chooser's type (base = F1, c = 1 within the type).")
+    if tw:
+        write(pd.DataFrame(tw), f"v2m_parent_twfe{sfx}", "B2: parent outcomes net of the adopting author (crossed EB "
+              "parent and author effects) vs the one-way EB parent means", "Same author subsample. corr_w = correlation "
+              "over parents; corr_obs_w = weighted by sqrt(n); spearman_n10 over parents with >= 10 observations; "
+              "oneway_<bin> / net_<bin> = observation-weighted mean by the parent's number of observations.")
+    write(pd.DataFrame(place), f"v2m_types_fit{sfx}", "Placement of the author-type choice models on the (c, f) plane",
+          "Within-set OLS of the type's utility on the pooled K_HINGE social index (c_ols), fit index (f_ols) and rest "
+          "(threshold, visibility, self-supply, habit; rest_ols), real PPS sets of the subsample; r2 = within-set fit. "
+          "sd_social / sd_fit / sd_total = mean within-set SD of the type's own social, fit and total index.")
+    cols = ["eff_replay", "top10_replay", "young90_replay", "d_stay_eb_pp", "d_child_eb_pct", "d_stay_b1_pp",
+            "d_child_b1_pct"] + [c for c in D.columns if c.startswith("d_") and "_net" in c]
+    print(D.groupby(["frac", "scenario", "c"], dropna=False)[cols].mean().round(3).to_string())
+    print(pd.DataFrame(place).round(3).to_string())
+
+
+def part_pareto():
+    """Position test (2026-12-03): every replay scenario (full sample, v2m_replay_welfare_b_full) against the frontier
+    traced by the popularity weight c (fit x 1): for each welfare yardstick, the scenario's value minus the frontier's
+    value at the same first-order diversity (linear interpolation in log effective parents of the aggregate choice
+    probability); gap > 0 = buys diversity more cheaply than turning popularity down. Closed-loop diversity next to it
+    (v2m_platform_closed for PF_*, v2m_types_worlds for T_* / TF_*, v2m_popweight for the c scan). Pareto vs the status
+    quo: no stay or child yardstick worse by more than 0.05 (pp / %) and diversity higher -> v2m_pareto."""
+    D = pd.read_csv(T / "v2m_replay_welfare_b_full.csv")
+    M = D.groupby(["scenario", "c"], dropna=False).mean(numeric_only=True).reset_index()
+    F = M[M.scenario == "F1"].sort_values("c")
+    xs = np.log(F.eff_replay.to_numpy())[::-1]
+    base_eff = float(F[F.c == 1.0].eff_replay.iloc[0])
+    ms = [c for c in M.columns if c.startswith("d_") and (c.startswith("d_stay") or c.startswith("d_child"))
+          and "ebsub" not in c]
+    PC = pd.read_csv(T / "v2m_platform_closed.csv").set_index("variant")
+    TWf = T / "v2m_types_worlds.csv"
+    TW = pd.read_csv(TWf) if TWf.exists() else None
+    PW = pd.read_csv(T / "v2m_popweight.csv")
+    PW = PW[(PW.fit_scale == "F1") & (PW.until == "full")].groupby("c").eff_parents.mean()
+    rows = []
+    for _, r in M.iterrows():
+        lx = np.log(r.eff_replay)
+        rec = dict(scenario=r.scenario, c=r.c, eff_replay=r.eff_replay, d_eff_replay_pct=100 * (r.eff_replay / base_eff - 1),
+                   young90_replay=r.young90_replay, top10_replay=r.top10_replay)
+        for m in ms:
+            fr = float(np.interp(lx, xs, F[m].to_numpy()[::-1]))
+            rec[m] = r[m]
+            rec[f"gap_{m}"] = r[m] - fr if r.scenario != "F1" else 0.0
+        eff_cl = np.nan
+        if r.scenario.startswith("PF_") and r.scenario in PC.index:
+            eff_cl = PC.loc[r.scenario, "eff"]
+        elif r.scenario == "F1" and r.c in PW.index:
+            eff_cl = PW.loc[r.c]
+        elif TW is not None and r.scenario in set(TW.network):
+            eff_cl = TW[(TW.network == r.scenario) & (TW.until == "full")].eff_parents.mean()
+        rec["eff_closed"] = eff_cl
+        rec["d_eff_closed_pct"] = 100 * (eff_cl / PC.loc["PF_BASE", "eff"] - 1) if pd.notna(eff_cl) else np.nan
+        worse = max(-r[m] for m in ms if pd.notna(r[m]))
+        rec["max_loss"] = worse
+        rec["pareto_vs_status_quo"] = bool(worse <= 0.05 and rec["d_eff_replay_pct"] > 0)
+        rec["above_frontier_all"] = bool(r.scenario != "F1" and all(rec[f"gap_{m}"] >= -0.02 for m in ms if pd.notna(r[m])))
+        rows.append(rec)
+    P = pd.DataFrame(rows)
+    write(P, "v2m_pareto", "Position test: platform interventions and type-anchored choice against the popularity-weight "
+          "frontier (replay, full sample)", "d_* = welfare change vs the status quo (F1, c = 1): stay in pp, child in % "
+          "(x100 log points); eb = EB parent means, b1 = author-FE retention conversion, net = B2 (outcome net of the "
+          "author). gap_* = value minus the c-frontier at the same first-order diversity (log effective parents of the "
+          "aggregate choice probability, linear interpolation over c = 0, 0.25, ..., 1.5); > 0 = cheaper diversity "
+          "than lowering c. eff_closed = effective parents in the closed loop (5 seeds; T_* 5 seeds incl. the small "
+          "tier). pareto_vs_status_quo = no yardstick worse by more than 0.05 and diversity higher; above_frontier_all "
+          "= every gap >= -0.02.")
+    print(P.round(3).to_string(), flush=True)
+
+
+def part_hub_mass():
+    """Mechanism 2 made explicit (2026-12-03): where the choice probability goes as the popularity weight c changes.
+    Replay at the real states (K_HINGE, fit x 1, c on the PW grid): average probability that a choice lands on a
+    candidate in each popularity bin (bins of the candidate's real plan-A first adoptions, as v2m_mech_diag_reuse),
+    next to the real choices; plus the stay rate of each bin (v2m_mech_diag_reuse) -> v2m_mech_diag_hubmass."""
+    from v2_grow import PW_SCALES
+    rows, ch = load_rows(SPEC, "planA")
+    H = hinge(rows.log_deg.to_numpy(), rows.lrec30.to_numpy())
+    for i, c in enumerate(HINGE):
+        rows[c] = H[:, i].astype(np.float32)
+    del H
+    K = pickle.load(open(OUT / "kernel_fit.pkl", "rb"))["K_HINGE"]
+    feats = list(K["feats"])
+    coef = dict(zip(feats, K["coef"]))
+    nfirst = child_outcome_data().parent.value_counts()
+    R = rows.sort_values("choice_id", kind="stable").reset_index(drop=True)
+    cid = R.choice_id.to_numpy()
+    st = np.r_[0, np.flatnonzero(np.diff(cid)) + 1]
+    ln = np.diff(np.r_[st, len(cid)])
+    nf = nfirst.reindex(R.cand_id.to_numpy()).fillna(0).to_numpy()
+    edges = [0, 1, 10, 30, 100, 300, 1000, np.inf]
+    labs = ["0", "1-9", "10-30", "30-100", "100-300", "300-1k", ">=1k"]
+    bi = np.digitize(nf, edges[1:-1], right=False)
+    X = R[feats].to_numpy(np.float64)
+    lq = R.log_q.to_numpy(np.float64)
+    chosen = R.chosen.to_numpy() == 1
+    out = []
+    for cs in PW_SCALES:
+        w = replay_weights(feats, coef, float(cs), 1.0)
+        v = X @ w - lq
+        v = v - np.repeat(np.maximum.reduceat(v, st), ln)
+        e = np.exp(v)
+        p = e / np.repeat(np.add.reduceat(e, st), ln)
+        for b, lab in enumerate(labs):
+            out.append(dict(scenario="model", c=float(cs), bin=lab, mass=float(np.add.reduceat(p * (bi == b), st).mean())))
+    for b, lab in enumerate(labs):
+        out.append(dict(scenario="real choices", c=np.nan, bin=lab, mass=float((bi[chosen] == b).mean())))
+    D = pd.DataFrame(out)
+    RU = pd.read_csv(T / "v2m_mech_diag_reuse.csv")
+    RU = RU[RU.outcome == "stay"].set_index("bin").raw_mean
+    D["stay_rate_bin"] = D.bin.map({"1-9": RU.get("<10"), "10-30": RU.get("10-30"), "30-100": RU.get("30-100"),
+                                    "100-300": RU.get("100-300"), "300-1k": RU.get("300-1k"), ">=1k": RU.get(">=1k")})
+    write(D, "v2m_mech_diag_hubmass", "Mechanism 2: where the choice probability goes as the popularity weight c "
+          "changes (replay)", "mass = average probability, over all real choices, that the choice lands on a candidate "
+          "whose real plan-A first adoptions fall in the bin (0 = never adopted as a first choice); K_HINGE, fit x 1, real "
+          "candidate sets and states. stay_rate_bin = real stay rate of the bin (v2m_mech_diag_reuse; bin '1-9' = '<10').")
+    print(D.pivot_table(index="bin", columns="c", values="mass").reindex(labs).round(3).to_string(), flush=True)
+
+
 def part_rpar_full_nets():
     """Full scale of the momentum-parametrization round: closed loops K_RLIN / K_RHINGE (1[r>0] + log r, full-sample
     fits, 5 seeds) against K_LIN / K_HINGE (log(1 + r)) and REAL: metrics of every seed (v2_networks.metrics) and the
@@ -1941,9 +2475,10 @@ def part_bcgrow():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets", "rpar_full_nets", "bc_ext", "traj_kernels", "worlds", "fit_scale", "child_outcome", "popweight", "parent_outcomes", "replay_welfare"])
+    ap.add_argument("--part", required=True, choices=["p0", "p2", "p2b", "s5", "succ_full", "support", "sat", "xi", "shape", "top", "kernel_full", "mechnets", "h5_fits", "h5", "platform_closed", "novice", "phase", "bc_kernel", "bcgrow", "rpar", "rpar_nets", "rpar_full_nets", "bc_ext", "traj_kernels", "worlds", "fit_scale", "child_outcome", "popweight", "parent_outcomes", "replay_welfare", "mech_diag", "replay_welfare_b", "types_worlds", "pareto", "hub_mass"])
     ap.add_argument("--test", choices=["np", "bc", "rank", "conf", "type"])
     ap.add_argument("--fe", action="store_true", help="--part rpar: hub FE versions")
+    ap.add_argument("--b2-full", action="store_true", help="--part replay_welfare_b: B2 and the type-anchored scenarios also at the full sample (after approval)")
     ap.add_argument("--fracs", type=float, nargs="*", default=[0.1, 0.25, 0.5])
     ap.add_argument("--seeds", type=int, nargs="*", default=[0, 1])
     a = ap.parse_args()
@@ -1966,6 +2501,14 @@ if __name__ == "__main__":
         part_rpar_nets()
     if a.part == "rpar_full_nets":
         part_rpar_full_nets()
+    if a.part == "replay_welfare_b":
+        part_replay_welfare_b(a.fracs, a.seeds, a.b2_full)
+    if a.part == "hub_mass":
+        part_hub_mass()
+    if a.part == "pareto":
+        part_pareto()
+    if a.part == "mech_diag":
+        part_mech_diag()
     if a.part == "replay_welfare":
         part_replay_welfare(a.fracs, a.seeds)
     if a.part == "parent_outcomes":
@@ -1978,6 +2521,13 @@ if __name__ == "__main__":
         part_fit_scale()
     if a.part == "worlds":
         part_worlds()
+    if a.part == "types_worlds":  # type-anchored worlds (v2_grow.py T_*) next to world 2 -> v2m_types_worlds
+        part_worlds({"PF_BASE": "2: all features (pooled)", "T_NOV": "everyone as novices",
+                     "T_EXP": "everyone as experienced individuals", "T_ORG": "everyone as organizations",
+                     "TF_NOV": "everyone as novices (full-sample fit)",
+                     "TF_EXP": "everyone as experienced individuals (full-sample fit)",
+                     "TF_ORG": "everyone as organizations (full-sample fit)"},
+                    "v2m_types_worlds")
     if a.part == "traj_kernels":
         part_traj_kernels()
     if a.part == "bc_ext":

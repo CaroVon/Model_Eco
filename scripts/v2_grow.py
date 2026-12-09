@@ -75,6 +75,10 @@ PW_NETS = [f"PW_{f}_{c}" for f in PW_FITS for c in PW_SCALES]
 # PWQ_<c>: quality upper bound (appendix): the same scan on the hinge + hub FE model (kernel_fit.pkl K_HINGE_FE), the
 # hub FE kept as if they were quality (fit x 1), social signals x c
 PWQ_NETS = [f"PWQ_{c}" for c in PW_SCALES]
+# PWQ2_<c>: quality tier Q2 (2026-12-04): the PW_F1 scan (K_HINGE, fit x 1, social signals x c) plus the part of the
+# K_HINGE_FE hub FE explained by the Open LLM Leaderboard v2 average (v2_risk_checks.py --part q2ext ->
+# v2_mech/q_ext_hinge.npy). Q0 = PW_F1_<c>, Q3 = PWQ_<c>.
+PWQ2_NETS = [f"PWQ2_{c}" for c in PW_SCALES]
 W_FIT_KEEP = ["has_deg", "legacy", "log_age", "lquant", "size_na", "txt_na", "bench_na"] + [f"lib_{x}" for x in LIB]
 
 
@@ -109,6 +113,18 @@ def world_weights(feats, coef, world, k_fit=1.0):
 # coefficients (chosen_match) for the retention conversion.
 PF_NETS = ["PF_BASE", "PF_MATCH2", "PF_BOOST", "PF_DEMOTE", "PF_CAP"]
 PF_SHIFT = 0.5
+# PFB_<shift>_<rule>: cold-start exposure sensitivity (risk check 5, 2026-12-04): +shift utility for candidates under
+# the rule's adoption and age limits, on the K_HINGE model as PF_BOOST (= PFB_0.50_d10a90). rules: d10a90 = d < 10 and
+# age < 90 days (PF_BOOST's rule), d3a30 = d < 3 and age < 30 days, a90 = age < 90 days only, d10 = d < 10 only.
+PFB_RULES = {"d10a90": (10, 90), "d3a30": (3, 30), "a90": (np.inf, 90), "d10": (10, np.inf)}
+PFB_NETS = [f"PFB_{s}_{r}" for s in ("0.25", "0.50", "1.00") for r in PFB_RULES]
+# T_*: type-anchored worlds (2026-12-03): everyone chooses with the piecewise-kernel full model estimated on one author
+# type only (v2_mech.py --part shape --test type -> shape_fit_type.pkl, 50% author subsample, seed 0; same 33
+# features as K_HINGE, no hub FE). chosen_match / chosen_ipop / chosen_imatch as in the other runs.
+T_NETS = {"T_NOV": "novice individuals", "T_EXP": "experienced individuals", "T_ORG": "organizations"}
+# TF_*: the same with the full-sample type fits (approved full scale 2026-12-03; shape_fit_type_full.pkl, key frac 1.0)
+TF_NETS = {"TF_NOV": "novice individuals", "TF_EXP": "experienced individuals", "TF_ORG": "organizations"}
+NETS = NETS + list(T_NETS) + list(TF_NETS)
 # H5_<bits>: network-level Shapley under the hinge kernel (five-group subset fits with hinge popularity terms,
 # v2_mech.py --part h5_fits -> h5_fit.pkl)
 H5_NETS = ["H5_" + format(i, "05b") for i in range(32)]
@@ -310,6 +326,7 @@ class Grow:
         hf = CDIR / "v2_mech" / "h5_fit.pkl"
         self.h5 = pickle.load(open(hf, "rb")) if hf.exists() else None
         self.pf = None  # platform intervention name (PF nets)
+        self.pfb = None  # (shift, d limit, age limit in days) of the PFB nets
         self.wm = None  # base match weights over self.feats (PF nets): chosen_match
         kf = CDIR / "v2_mech" / "kernel_fit.pkl"
         self.kernel_fit = pickle.load(open(kf, "rb")) if kf.exists() else None
@@ -351,22 +368,40 @@ class Grow:
             c = dict(zip(cols, self.h5["fits"][frozenset(S)]["coef"]))
             w = np.array([c.get(f, 0.0) for f in self.feats])
             self.basis = (self.BASES["hinge"], np.array([c.get(x, 0.0) for x in self.HINGE]))
-        elif net in ("K_LIN", "K_HINGE", "K_HINGE_FE") or net in PF_NETS:
-            R = self.kernel_fit["K_HINGE" if net in PF_NETS else net]
+        elif net in ("K_LIN", "K_HINGE", "K_HINGE_FE") or net in PF_NETS or net in PFB_NETS:
+            if net in PFB_NETS:
+                _, sh, rule = net.split("_")
+                self.pfb = (float(sh), *PFB_RULES[rule])
+                net_ = "PF_BOOST"
+            else:
+                net_ = net
+            R = self.kernel_fit["K_HINGE" if net_ in PF_NETS else net]
             c = dict(zip(R["feats"], R["coef"]))
             w = np.array([c.get(f, 0.0) for f in self.feats])
             fe = np.asarray(R["fe"], np.float64)
             if net != "K_LIN":
                 fn = self.BASES["hinge"]
                 self.basis = (fn, np.array([c.get(x, 0.0) for x in self.HINGE]))
-            if net in PF_NETS:
-                self.pf = net
+            if net_ in PF_NETS:
+                self.pf = "PFB" if net in PFB_NETS else net
                 im = [i for i, f in enumerate(self.feats) if f in GROUPS["match"]]
                 self.wm = np.zeros(len(self.feats))
                 self.wm[im] = w[im]
                 if net == "PF_MATCH2":
                     w = w.copy()
                     w[im] *= 2
+        elif net in T_NETS or net in TF_NETS:
+            R = (pickle.load(open(CDIR / "v2_mech" / "shape_fit_type.pkl", "rb"))[("type", T_NETS[net], 0.5, 0)]
+                 if net in T_NETS else
+                 pickle.load(open(CDIR / "v2_mech" / "shape_fit_type_full.pkl", "rb"))[("type", TF_NETS[net], 1.0, 0)])
+            assert list(R["feats"]) == list(self.kernel_fit["K_HINGE"]["feats"])
+            c = dict(zip(R["feats"], R["coef"]))
+            w = np.array([c.get(f, 0.0) for f in self.feats])
+            self.basis = (self.BASES["hinge"], np.array([c.get(x, 0.0) for x in self.HINGE]))
+            cb = dict(zip(self.kernel_fit["K_HINGE"]["feats"], self.kernel_fit["K_HINGE"]["coef"]))
+            im = [i for i, f in enumerate(self.feats) if f in GROUPS["match"]]
+            self.wm = np.zeros(len(self.feats))  # base match weights of the full model: chosen_match
+            self.wm[im] = [cb.get(self.feats[i], 0.0) for i in im]
         elif net in W_NETS:
             R = self.kernel_fit["K_HINGE"]
             c = dict(zip(R["feats"], R["coef"]))
@@ -376,6 +411,17 @@ class Grow:
                 self.basis = (self.BASES["hinge"], np.array([c.get(x, 0.0) for x in self.HINGE]))
             im = [i for i, f in enumerate(self.feats) if f in GROUPS["match"]]
             self.wm = np.zeros(len(self.feats))  # base match weights of the full model: chosen_match
+            self.wm[im] = [c.get(self.feats[i], 0.0) for i in im]
+        elif net in PWQ2_NETS:
+            R = self.kernel_fit["K_HINGE"]
+            c = dict(zip(R["feats"], R["coef"]))
+            cs = net.split("_")[1]
+            w = popweight_weights(self.feats, c, float(cs), 1.0)
+            fe = np.load(CDIR / "v2_mech" / "q_ext_hinge.npy")
+            assert len(fe) == 501 and fe[0] == 0
+            self.basis = (self.BASES["hinge"], float(cs) * np.array([c.get(x, 0.0) for x in self.HINGE]))
+            im = [i for i, x in enumerate(self.feats) if x in GROUPS["match"]]
+            self.wm = np.zeros(len(self.feats))
             self.wm[im] = [c.get(self.feats[i], 0.0) for i in im]
         elif net in PW_NETS or net in PWQ_NETS:
             if net in PWQ_NETS:
@@ -694,6 +740,10 @@ class Grow:
                             Xf[:, ild] = np.minimum(Xf[:, ild], np.log(100))
                             Xf[:, ilr] = np.minimum(Xf[:, ilr], np.log1p(30))
                         v = Xf @ w + fe_u[fe] - np.concatenate(lq2)
+                        if self.pf == "PFB":
+                            dd = np.where(Xf[:, self.feats.index("has_deg")] > 0, np.exp(Xf[:, self.feats.index("log_deg")]), 0)
+                            age = np.expm1(Xf[:, self.feats.index("log_age")])
+                            v = v + self.pfb[0] * ((dd < self.pfb[1]) & (age < self.pfb[2]))
                         if self.pf in ("PF_BOOST", "PF_DEMOTE"):
                             dd = np.where(Xf[:, self.feats.index("has_deg")] > 0, np.exp(Xf[:, self.feats.index("log_deg")]), 0)
                             if self.pf == "PF_BOOST":
@@ -768,7 +818,7 @@ def check(months):
 
 def simulate(net, seed, save_rows, until=None):
     g = Grow()
-    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_", "PW_", "PWQ_"))) else OUTD  # W_* full runs: OUTD
+    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_", "PW_", "PWQ_", "PWQ2_", "T_", "PFB_"))) else OUTD  # W_* full runs: OUTD
     od.mkdir(parents=True, exist_ok=True)
     log(f"=== {net} seed {seed} until {until or 'end'}")
     res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until)
@@ -842,7 +892,7 @@ def recovery():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", nargs="*")
-    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS + PH_NETS + PW_NETS + PWQ_NETS)
+    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS + PH_NETS + PW_NETS + PWQ_NETS + PWQ2_NETS + PFB_NETS)
     ap.add_argument("--ph-task", type=int, help="array id -> PH net id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--h5-task", type=int, help="array id -> H5 subset id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--until", help="stop after this month (YYYY-MM); output in grow/mech/")

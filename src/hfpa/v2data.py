@@ -146,6 +146,19 @@ def shares(fits, players, partition=None, key="ll"):
     return {k: dict(value=val, share=val / total) for k, val in phi.items()}, total
 
 
+def write_merge(df, name, title, note="", keys=("frac",)):
+    """write(), keeping the rows of an existing table whose `keys` values do not occur in df (2026-12-08: full-scale
+    runs add to the small-tier tables instead of overwriting them)."""
+    f = TABLES / f"{name}.csv"
+    if f.exists():
+        old = pd.read_csv(f)
+        if all(k in old.columns for k in keys):
+            new_keys = set(map(tuple, df[list(keys)].astype(str).to_numpy()))
+            keep = ~pd.Series(list(map(tuple, old[list(keys)].astype(str).to_numpy()))).isin(new_keys).to_numpy()
+            df = pd.concat([old[keep], df], ignore_index=True)
+    write(df, name, title, note)
+
+
 def write(df, name, title, note=""):
     TABLES.mkdir(parents=True, exist_ok=True)
     df.to_csv(TABLES / f"{name}.csv", index=False)
