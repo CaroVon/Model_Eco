@@ -91,6 +91,10 @@ WFE_NETS = ["W1FE", "W3Q3", "W3Q2"]
 TL_R = ["0.00", "0.30", "0.50", "0.70"]  # 0.00 (2026-12-15): popularity removed at today's dispersion
 TL_NETS = [f"TL_{q}_{r}" for q in ("Q0", "Q3") for r in TL_R]
 WEL_COLS = ["E_B0_q0", "E_soc_q0", "E_B0_fe", "E_soc_fe", "E_phi", "E_qx", "H"]  # --welfare output columns
+# --welfare-parts (2026-12-19): E_p[B0] also split by part, as scripts/v2_welfare_decomp.part_masks, for the symmetric
+# valuation (every index at its own surviving share); output in grow/wel_parts/, WEL_COLS unchanged
+WEL_PARTS = ["match", "qual", "miss", "thr", "vis", "inert"]
+WEL_PART_COLS = [f"E_{q}_{fam}" for fam in ("q0", "fe") for q in WEL_PARTS]
 W_FIT_KEEP =["has_deg", "legacy", "log_age", "lquant", "size_na", "txt_na", "bench_na"] + [f"lib_{x}" for x in LIB]
 
 
@@ -164,6 +168,7 @@ S5_NETS = ["S5_" + format(i, "05b") for i in range(32)]
 CDIR = paths.PROCESSED / "choices" / SPEC
 OUTD = CDIR / "v2_est" / "grow"
 MECHD = OUTD / "mech"  # subset networks and truncated horizons (kept out of --collect)
+WELPD = OUTD / "wel_parts"  # --welfare-parts runs (2026-12-19)
 WELD = OUTD / "wel"  # --welfare runs (closed-loop logsum, v2_experience_eco.py)
 IDX = paths.INTERIM / "v2_idx"
 T_START = time.time()
@@ -715,7 +720,9 @@ class Grow:
     def welfare_setup(self):
         """Weights of the closed-loop logsum parts (as v2_experience_worlds.kernel_arrays): B0 and Soc of the K_HINGE
         (q0) and K_HINGE_FE (fe) models over self.feats + the hinge terms, the hub FE phi and its explained part q_ext."""
-        W = {}
+        from hfpa.features.groups import GROUPS5
+        MISS3 = ["size_na", "txt_na", "bench_na"]
+        W, P = {}, {}
         for fam, key in (("q0", "K_HINGE"), ("fe", "K_HINGE_FE")):
             R = self.kernel_fit[key]
             extra = set(R["feats"]) - set(self.feats) - set(self.HINGE)
@@ -724,19 +731,27 @@ class Grow:
             w0 = popweight_weights(self.feats, c, 0.0, 1.0)
             W[fam] = (w0, popweight_weights(self.feats, c, 1.0, 1.0) - w0,
                       np.array([c.get(x, 0.0) for x in self.HINGE]))
+            groups = {"match": set(GROUPS5["match"]), "qual": set(GROUPS5["qual"]), "miss": set(MISS3),
+                      "thr": {"has_deg"}, "vis": set(W_FIT_KEEP) - set(MISS3) - {"has_deg"},
+                      "inert": set(GROUPS5["self"]) | set(GROUPS5["habit"])}
+            masks = {q: np.array([f in groups[q] for f in self.feats]) for q in WEL_PARTS}
+            cover = np.logical_or.reduce(list(masks.values()))
+            assert not np.any((w0 != 0) & ~cover), [f for f, w, m in zip(self.feats, w0, cover) if w != 0 and not m]
+            P[fam] = {q: np.where(m, w0, 0.0) for q, m in masks.items()}
         phi = np.asarray(self.kernel_fit["K_HINGE_FE"]["fe"], np.float64)
         qx = np.load(CDIR / "v2_mech" / "q_ext_hinge.npy")
         assert len(phi) == len(qx) == 501
-        return W, phi, qx
+        return W, phi, qx, P
 
     # ------------------------------------------------------------ main loop
-    def run(self, net=None, seed=0, check_months=None, save_rows=False, until=None, welfare=False):
+    def run(self, net=None, seed=0, check_months=None, save_rows=False, until=None, welfare=False, welfare_parts=False):
         """net=None with check_months: validation (real parents, real candidate sets). welfare: also record, per
         simulated choice, E_p[B0], E_p[Soc] (q0 / fe models), E_p[phi], E_p[q_ext] and H = ln sum exp(V^d - ln pi) -
         E_p[V^d] under the network's own choice probabilities (WEL_COLS; does not touch the random stream)."""
         self.reset()
         rng = np.random.default_rng(1000 + seed)
-        wel_w, wel = (self.welfare_setup() if welfare else None), []
+        wel_w, wel = (self.welfare_setup() if welfare or welfare_parts else None), []
+        wcols = WEL_COLS + (WEL_PART_COLS if welfare_parts else [])
         if net is not None:
             w, fe_u = self.utility(net)
         starts = np.r_[0, np.flatnonzero(np.diff(self.e_t)) + 1]
@@ -792,12 +807,15 @@ class Grow:
                         imatch = Xf @ self.wm if self.wm is not None else np.full(len(Xf), np.nan)
                         ipop5, imat5 = Xf @ self.wpop, Xf @ self.wmat5
                         if wel_w is not None:  # welfare parts at the displayed (uncapped) features
-                            Wf, phi_w, qx_w = wel_w
+                            Wf, phi_w, qx_w, Pf = wel_w
                             Hm = self.hinge(Xf[:, self.feats.index("log_deg")], Xf[:, self.feats.index("lrec30")])
                             wparts = {"E_phi": phi_w[fe], "E_qx": qx_w[fe]}
                             for fam, (w0, ws, hc) in Wf.items():
                                 wparts[f"E_B0_{fam}"] = Xf @ w0
                                 wparts[f"E_soc_{fam}"] = Xf @ ws + Hm @ hc
+                                if welfare_parts:
+                                    for q, wq in Pf[fam].items():
+                                        wparts[f"E_{q}_{fam}"] = Xf @ wq
                         if self.pf == "PF_CAP":
                             Xf = Xf.copy()
                             ild, ilr = self.feats.index("log_deg"), self.feats.index("lrec30")
@@ -841,7 +859,7 @@ class Grow:
                             out.append((k, int(J[j]), int(self.ch.parent.at[k]), len(J), float(imatch[s + j]),
                                         float(ipop5[s + j]), float(imat5[s + j])))
                             if wel_w is not None:
-                                wel.append([float(wst[c_][kk]) for c_ in WEL_COLS])
+                                wel.append([float(wst[c_][kk]) for c_ in wcols])
                             if save_rows:
                                 saved.append(pd.DataFrame(
                                     {"choice_id": np.full(len(J), k, np.int32), "cand_id": J.astype(np.int32),
@@ -873,7 +891,7 @@ class Grow:
         res = pd.DataFrame(out, columns=["choice_id", "sim_parent", "real_parent", "n_cands", "chosen_match",
                                          "chosen_ipop", "chosen_imatch"])
         if wel_w is not None:
-            res[WEL_COLS] = np.array(wel, np.float64).reshape(len(res), len(WEL_COLS))
+            res[wcols] = np.array(wel, np.float64).reshape(len(res), len(wcols))
         return res, rows
 
 
@@ -894,13 +912,13 @@ def check(months):
     return T
 
 
-def simulate(net, seed, save_rows, until=None, welfare=False):
+def simulate(net, seed, save_rows, until=None, welfare=False, welfare_parts=False):
     g = Grow()
-    od = WELD if welfare else MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_", "PW_", "PWQ_", "PWQ2_", "T_", "PFB_"))) else OUTD  # W_* full runs: OUTD
+    od = WELPD if welfare_parts else WELD if welfare else MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_", "PW_", "PWQ_", "PWQ2_", "T_", "PFB_"))) else OUTD  # W_* full runs: OUTD
     od.mkdir(parents=True, exist_ok=True)
     log(f"=== {net} seed {seed} until {until or 'end'}")
-    res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until, welfare=welfare)
-    tag = f"{net}__{until or 'full'}__{seed}" if od in (MECHD, WELD) else f"{net}_{seed}"
+    res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until, welfare=welfare, welfare_parts=welfare_parts)
+    tag = f"{net}__{until or 'full'}__{seed}" if od in (MECHD, WELD, WELPD) else f"{net}_{seed}"
     res.to_parquet(od / f"{tag}.parquet", index=False)
     if rows is not None:
         rows.to_parquet(OUTD / f"{net}_{seed}_rows.parquet", index=False)
@@ -981,6 +999,8 @@ if __name__ == "__main__":
     ap.add_argument("--task", type=int, help="array task id -> (net, seed): net = NETS[id // 5], seed = id % 5")
     ap.add_argument("--save-rows", action="store_true")
     ap.add_argument("--welfare", action="store_true", help="record the closed-loop logsum parts -> grow/wel/")
+    ap.add_argument("--welfare-parts", action="store_true",
+                    help="as --welfare, with E_p[B0] split by part (WEL_PART_COLS) -> grow/wel_parts/")
     ap.add_argument("--collect", action="store_true")
     ap.add_argument("--recovery", action="store_true")
     a = ap.parse_args()
@@ -1000,4 +1020,4 @@ if __name__ == "__main__":
         if a.s5_task is not None:
             a.net, a.seed = S5_NETS[a.s5_task // a.s5_nseeds], a.s5_task % a.s5_nseeds
         simulate(a.net, a.seed, a.save_rows or (a.seed == 0 and a.net in ("SF", "QF", "EST") and not a.until), a.until,
-                 a.welfare)
+                 a.welfare, a.welfare_parts)

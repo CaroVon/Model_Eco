@@ -444,9 +444,124 @@ def part_twolever_summary(frac):
     return S
 
 
+# ---------------------------------------------------------------- closed-loop tilt under two valuations (2026-12-19)
+CL_NETS = {"Q0": ("PW_F1_1.00", "TL_Q0_"), "Q2": ("PWQ_1.00", "TL_Q3_"), "Q3": ("PWQ_1.00", "TL_Q3_")}
+
+
+def part_closed_tilt():
+    """Tilt at today's dispersion in the closed loop (v2_grow.py --welfare-parts -> grow/wel_parts/), full horizon:
+    W(TL_r) - W(today) per seed under the paper's valuation (as v2_experience_eco.wel, credit 1, o_w = 0) and the
+    symmetric one, (c_e, rho) and surviving shares from v2x_est_1.0_full (as v2_experience_eco.part_collect)
+    -> v2x_welfare_closed_tilt."""
+    import glob
+    import os
+    import v2_mech as VM
+    from v2_grow import WEL_COLS, WEL_PART_COLS, WELD, WELPD
+    from v2_networks import metrics
+    ch = pd.read_parquet(VX.CDIR / "decisions.parquet", columns=["choice_id", "t", "author"]).set_index("choice_id")
+    AT = pd.read_parquet(paths.INTERIM / "v2_author_types.parquet").set_index("author_code").atype.map(VM.AT_GROUPS)
+    rows, diffs = [], []
+    for f in sorted(glob.glob(str(WELPD / "*__full__*.parquet"))):
+        net, _, sd = os.path.basename(f)[:-8].split("__")
+        r = pd.read_parquet(f)
+        for fam in ("q0", "fe"):  # parts add up to B0
+            gap = np.abs(sum(r[f"E_{q}_{fam}"] for q in PARTS) - r[f"E_B0_{fam}"]).max()
+            assert gap < 1e-6, (f, fam, gap)
+        old = WELD / os.path.basename(f)  # same network and seed from the earlier --welfare run: must be identical
+        if old.exists():
+            o = pd.read_parquet(old)
+            same = len(o) == len(r) and bool((o.sim_parent.to_numpy() == r.sim_parent.to_numpy()).all())
+            diffs.append(dict(network=net, seed=int(sd), same_parents=same,
+                              max_abs_diff=float(max(np.abs(o[c].to_numpy() - r[c].to_numpy()).max() for c in WEL_COLS))
+                              if same else np.nan))
+        grp = ch.author.reindex(r.choice_id).map(AT).to_numpy()
+        eff = metrics(r.sim_parent.to_numpy(), ch.t.reindex(r.choice_id).to_numpy())["eff_parents"]
+        for g in GROUPS:
+            m = (grp == g) if g != "all" else np.ones(len(r), bool)
+            rows.append(dict(network=net, seed=int(sd), group=g, choices=int(m.sum()), eff_parents=eff,
+                             **{c: float(r[c].to_numpy()[m].mean()) for c in WEL_COLS + WEL_PART_COLS}))
+    D = pd.DataFrame(rows).set_index(["network", "seed", "group"])
+    Dd = pd.DataFrame(diffs)
+    if len(Dd):
+        print("check against grow/wel:", Dd.same_parents.all(), "max |diff|", Dd.max_abs_diff.max())
+        assert Dd.same_parents.all() and Dd.max_abs_diff.max() < 1e-6, Dd  # same markets; ~1e-8 float noise across nodes
+    Sv = pd.read_csv(T / "v2x_est_1.0_full.csv")
+    Sv = Sv[Sv.spec == "main"].groupby(["tier", "group"])[["c_e", "rho", "f_old", "r_old", "a_old"]].mean()
+
+    def W(r, tier, g, val):
+        fam = "q0" if tier == "Q0" else "fe"
+        fe = {"Q0": 0.0, "Q2": r.E_qx, "Q3": r.E_phi}[tier]
+        e = Sv.loc[(tier, g)]
+        if val == "paper":
+            return r[f"E_B0_{fam}"] + fe + e.c_e * r[f"E_soc_{fam}"] + e.rho * r.H
+        return (e.f_old * (r[f"E_match_{fam}"] + r[f"E_qual_{fam}"] + fe)
+                + e.r_old * (r[f"E_thr_{fam}"] + r[f"E_vis_{fam}"] + r[f"E_miss_{fam}"])
+                + e.a_old * r[f"E_inert_{fam}"] + e.c_e * r[f"E_soc_{fam}"] + e.rho * r.H)
+
+    out = []
+    seeds = sorted(D.index.get_level_values("seed").unique())
+    for tier, (today, tl) in CL_NETS.items():
+        cells = {g: [g] for g in GROUPS} | {"population (type estimates)": VX.GN}
+        for cell, gs in cells.items():
+            if any((tier, g) not in Sv.index for g in gs):
+                continue
+            for net in sorted({n for n in D.index.get_level_values("network") if n.startswith(tl)}):
+                for val in ("paper", "symmetric"):
+                    dw = []
+                    for sd in seeds:
+                        if (net, sd, gs[0]) not in D.index or (today, sd, gs[0]) not in D.index:
+                            continue
+                        num = sum(D.loc[(net, sd, g)].choices * (W(D.loc[(net, sd, g)], tier, g, val)
+                                                                 - W(D.loc[(today, sd, g)], tier, g, val)) for g in gs)
+                        dw.append(num / sum(D.loc[(net, sd, g)].choices for g in gs))
+                    if not dw:
+                        continue
+                    e0 = np.mean([D.loc[(today, s, "all")].eff_parents for s in seeds if (today, s, "all") in D.index])
+                    e1 = np.mean([D.loc[(net, s, "all")].eff_parents for s in seeds if (net, s, "all") in D.index])
+                    out.append(dict(tier=tier, cell=cell, network=net, r=float(net[len(tl):]), valuation=val,
+                                    d_W=float(np.mean(dw)), d_W_sd=float(np.std(dw, ddof=1)) if len(dw) > 1 else np.nan,
+                                    n_seeds=len(dw), eff_today=e0, eff_tilt=e1, d_log_eff=float(np.log(e1 / e0))))
+    O = pd.DataFrame(out)
+    write(O, "v2x_welfare_closed_tilt", f"Closed-loop tilt at today's dispersion, paper vs symmetric valuation "
+          f"({O.n_seeds.max()} seeds, full horizon)", "d_W = W(tilt r) - W(today), utils per decision, mean over "
+          "seeds (SD over seeds); today = PW_F1_1.00 (Q0) / PWQ_1.00 (Q2, Q3); tilt = TL_Q0_r (Q0) / TL_Q3_r (Q2, Q3). "
+          "paper: V^e = B0 (+ q_ext at Q2, + phi at Q3) + c_e Soc + rho H (= v2_experience_eco.wel, credit 1, o_w = 0); "
+          "symmetric: fit (incl. FE) x f_old, visibility incl. the threshold x r_old, self-supply + habit x a_old, "
+          "popularity x c_e. (c_e, rho, surviving shares) from v2x_est_1.0_full. d_log_eff = log effective parents "
+          "(all authors) vs today.")
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.4), sharey=True)
+    for ax, tier in zip(axes, ["Q0", "Q2", "Q3"]):
+        ax.axhline(0, color="#b5b4af", lw=0.6)
+        for val, col, ls, dx in (("paper", "#2a78d6", "-", -0.008), ("symmetric", "#eb6834", "--", 0.008)):
+            G = O[(O.tier == tier) & (O.cell == "all") & (O.valuation == val)].sort_values("r")
+            ax.errorbar(G.r + dx, G.d_W, yerr=G.d_W_sd, color=col, ls=ls, lw=1.6, marker="o", ms=3.5, capsize=2,
+                        label={"paper": "paper valuation (only popularity discounted)",
+                               "symmetric": "symmetric (each index at its surviving share)"}[val])
+        ax.set_title({"Q0": "Q0 (lower bound)", "Q2": "Q2", "Q3": "Q3 (upper bound)"}[tier], fontsize=7)
+        ax.set_xlabel("relative popularity weight r (1 = today)", fontsize=6.5)
+        ax.set_xticks([0, 0.3, 0.5, 0.7])
+        ax.tick_params(labelsize=6.5)
+        for sp in ("top", "right"):
+            ax.spines[sp].set_visible(False)
+    axes[0].set_ylabel("W(tilt) - W(today), utils per decision", fontsize=6.5)
+    h, l = axes[0].get_legend_handles_labels()
+    fig.legend(h, l, loc="lower center", ncol=2, frameon=False, fontsize=6.3, bbox_to_anchor=(0.5, -0.12))
+    fig.suptitle(f"Closed-loop tilt at today's dispersion, two valuations (all authors, {O.n_seeds.max()} seeds; "
+                 "whisker: SD over seeds)", fontsize=7.5, y=1.03)
+    fig.tight_layout()
+    fig.savefig(FIG / "fig_welfare_closed_tilt.png", dpi=220, bbox_inches="tight")
+    fig.savefig(FIG / "fig_welfare_closed_tilt.pdf", bbox_inches="tight")
+    print("wrote", FIG / "fig_welfare_closed_tilt.png")
+    return O
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", required=True, choices=["replay", "summary", "curve", "twolever", "twolever_summary"])
+    ap.add_argument("--part", required=True, choices=["replay", "summary", "curve", "twolever", "twolever_summary",
+                                                      "closed_tilt"])
     ap.add_argument("--fracs", type=float, nargs="+", default=[0.1])
     ap.add_argument("--frac", type=float, default=0.1)
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1])
@@ -460,5 +575,7 @@ if __name__ == "__main__":
         part_twolever(a.fracs, a.seeds)
     elif a.part == "twolever_summary":
         print(part_twolever_summary(a.frac).round(3).to_string(index=False))
+    elif a.part == "closed_tilt":
+        print(part_closed_tilt().round(3).to_string(index=False))
     else:
         fig_summary(part_summary(a.frac), a.frac)
