@@ -298,12 +298,17 @@ def build_design(R):
     D = {"old": old, "o_cfmiss": R.cf_miss.to_numpy(np.float32), "o_newver": R.old_newver.to_numpy(np.float32),
          "o_ldays": R.old_ldays.to_numpy(np.float32), "o_last": (R.is_last.to_numpy() * old).astype(np.float32),
          "o_lag": lag}
-    for tier in TIERS:
+    for tier in TIERS + ["Q3p", "Q2p"]:
         t = "0" if tier == "Q0" else "3"
         S, R_, A = R[f"S{t}"].to_numpy(np.float32), R[f"R{t}"].to_numpy(np.float32), R[f"A{t}"].to_numpy(np.float32)
         F = R[f"F{t}"].to_numpy(np.float32)
         if tier == "Q3":
             F = F + R.PHI3.to_numpy(np.float32)
+        if tier == "Q3p":  # 2026-12-09 lower FE bound: the hub FE counted as popularity (in S), not quality
+            S = S + R.PHI3.to_numpy(np.float32)
+        if tier == "Q2p":  # 2026-12-10: externally explained FE = quality (in F), unexplained FE = popularity (in S)
+            F = F + R.QX.to_numpy(np.float32)
+            S = S + R.PHI3.to_numpy(np.float32) - R.QX.to_numpy(np.float32)
         ix = {"S": S, "F": F, "R": R_, "A": A}
         if tier == "Q2":
             ix["F"] = F + R.QX.to_numpy(np.float32)

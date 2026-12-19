@@ -79,7 +79,19 @@ PWQ_NETS = [f"PWQ_{c}" for c in PW_SCALES]
 # K_HINGE_FE hub FE explained by the Open LLM Leaderboard v2 average (v2_risk_checks.py --part q2ext ->
 # v2_mech/q_ext_hinge.npy). Q0 = PW_F1_<c>, Q3 = PWQ_<c>.
 PWQ2_NETS = [f"PWQ2_{c}" for c in PW_SCALES]
-W_FIT_KEEP = ["has_deg", "legacy", "log_age", "lquant", "size_na", "txt_na", "bench_na"] + [f"lib_{x}" for x in LIB]
+# Closed-loop logsum (2026-12-14, v2_experience_eco.py): the worlds of the FE family on the K_HINGE_FE coefficients,
+# as the replay's FE family (v2_experience_worlds.scenarios):
+#   W1FE  world 1: popularity group incl. the hinge terms, no hub FE
+#   W3Q3  world 3: fit + quality Q3 (upper bound) = W_FIT weights + all hub FE
+#   W3Q2  world 3: fit + quality Q2 = W_FIT weights + the externally explained hub FE (q_ext_hinge.npy)
+WFE_NETS = ["W1FE", "W3Q3", "W3Q2"]
+# TL_<Q0|Q3>_<r>: tilt at today's dispersion, V^d = f (B0 + r Soc) on K_HINGE (Q0) or f (B0 + phi + r Soc) on
+# K_HINGE_FE (Q3); f = the replay's f that keeps today's dispersion H at relative weight r (all authors;
+# v2_experience_eco.py --part tiltf -> v2_mech/tilt_f.json)
+TL_R = ["0.00", "0.30", "0.50", "0.70"]  # 0.00 (2026-12-15): popularity removed at today's dispersion
+TL_NETS = [f"TL_{q}_{r}" for q in ("Q0", "Q3") for r in TL_R]
+WEL_COLS = ["E_B0_q0", "E_soc_q0", "E_B0_fe", "E_soc_fe", "E_phi", "E_qx", "H"]  # --welfare output columns
+W_FIT_KEEP =["has_deg", "legacy", "log_age", "lquant", "size_na", "txt_na", "bench_na"] + [f"lib_{x}" for x in LIB]
 
 
 def popweight_weights(feats, coef, c, f=1.0):
@@ -152,6 +164,7 @@ S5_NETS = ["S5_" + format(i, "05b") for i in range(32)]
 CDIR = paths.PROCESSED / "choices" / SPEC
 OUTD = CDIR / "v2_est" / "grow"
 MECHD = OUTD / "mech"  # subset networks and truncated horizons (kept out of --collect)
+WELD = OUTD / "wel"  # --welfare runs (closed-loop logsum, v2_experience_eco.py)
 IDX = paths.INTERIM / "v2_idx"
 T_START = time.time()
 
@@ -411,6 +424,30 @@ class Grow:
                 self.basis = (self.BASES["hinge"], np.array([c.get(x, 0.0) for x in self.HINGE]))
             im = [i for i, f in enumerate(self.feats) if f in GROUPS["match"]]
             self.wm = np.zeros(len(self.feats))  # base match weights of the full model: chosen_match
+            self.wm[im] = [c.get(self.feats[i], 0.0) for i in im]
+        elif net in WFE_NETS:
+            R = self.kernel_fit["K_HINGE_FE"]
+            c = dict(zip(R["feats"], R["coef"]))
+            w, keep_hinge = world_weights(self.feats, c, "W_POP" if net == "W1FE" else "W_FIT")
+            if keep_hinge:
+                self.basis = (self.BASES["hinge"], np.array([c.get(x, 0.0) for x in self.HINGE]))
+            fe = {"W1FE": np.zeros(501), "W3Q3": np.asarray(R["fe"], np.float64),
+                  "W3Q2": np.load(CDIR / "v2_mech" / "q_ext_hinge.npy")}[net]
+            assert len(fe) == 501 and fe[0] == 0
+            im = [i for i, x in enumerate(self.feats) if x in GROUPS["match"]]
+            self.wm = np.zeros(len(self.feats))
+            self.wm[im] = [c.get(self.feats[i], 0.0) for i in im]
+        elif net in TL_NETS:
+            import json
+            _, q, rs = net.split("_")
+            f = json.load(open(CDIR / "v2_mech" / "tilt_f.json"))[f"{q}_{rs}"]
+            R = self.kernel_fit["K_HINGE" if q == "Q0" else "K_HINGE_FE"]
+            c = dict(zip(R["feats"], R["coef"]))
+            w = f * popweight_weights(self.feats, c, float(rs), 1.0)
+            fe = f * np.asarray(R["fe"], np.float64) if q == "Q3" else np.zeros(501)
+            self.basis = (self.BASES["hinge"], f * float(rs) * np.array([c.get(x, 0.0) for x in self.HINGE]))
+            im = [i for i, x in enumerate(self.feats) if x in GROUPS["match"]]
+            self.wm = np.zeros(len(self.feats))
             self.wm[im] = [c.get(self.feats[i], 0.0) for i in im]
         elif net in PWQ2_NETS:
             R = self.kernel_fit["K_HINGE"]
@@ -675,11 +712,31 @@ class Grow:
         Xf = np.column_stack([np.asarray(f[k], np.float64) for k in self.feats])
         return Xf, self.fe[J], rows
 
+    def welfare_setup(self):
+        """Weights of the closed-loop logsum parts (as v2_experience_worlds.kernel_arrays): B0 and Soc of the K_HINGE
+        (q0) and K_HINGE_FE (fe) models over self.feats + the hinge terms, the hub FE phi and its explained part q_ext."""
+        W = {}
+        for fam, key in (("q0", "K_HINGE"), ("fe", "K_HINGE_FE")):
+            R = self.kernel_fit[key]
+            extra = set(R["feats"]) - set(self.feats) - set(self.HINGE)
+            assert not extra, f"{key} features outside the simulator: {extra}"
+            c = dict(zip(R["feats"], R["coef"]))
+            w0 = popweight_weights(self.feats, c, 0.0, 1.0)
+            W[fam] = (w0, popweight_weights(self.feats, c, 1.0, 1.0) - w0,
+                      np.array([c.get(x, 0.0) for x in self.HINGE]))
+        phi = np.asarray(self.kernel_fit["K_HINGE_FE"]["fe"], np.float64)
+        qx = np.load(CDIR / "v2_mech" / "q_ext_hinge.npy")
+        assert len(phi) == len(qx) == 501
+        return W, phi, qx
+
     # ------------------------------------------------------------ main loop
-    def run(self, net=None, seed=0, check_months=None, save_rows=False, until=None):
-        """net=None with check_months: validation (real parents, real candidate sets)."""
+    def run(self, net=None, seed=0, check_months=None, save_rows=False, until=None, welfare=False):
+        """net=None with check_months: validation (real parents, real candidate sets). welfare: also record, per
+        simulated choice, E_p[B0], E_p[Soc] (q0 / fe models), E_p[phi], E_p[q_ext] and H = ln sum exp(V^d - ln pi) -
+        E_p[V^d] under the network's own choice probabilities (WEL_COLS; does not touch the random stream)."""
         self.reset()
         rng = np.random.default_rng(1000 + seed)
+        wel_w, wel = (self.welfare_setup() if welfare else None), []
         if net is not None:
             w, fe_u = self.utility(net)
         starts = np.r_[0, np.flatnonzero(np.diff(self.e_t)) + 1]
@@ -734,6 +791,13 @@ class Grow:
                     else:
                         imatch = Xf @ self.wm if self.wm is not None else np.full(len(Xf), np.nan)
                         ipop5, imat5 = Xf @ self.wpop, Xf @ self.wmat5
+                        if wel_w is not None:  # welfare parts at the displayed (uncapped) features
+                            Wf, phi_w, qx_w = wel_w
+                            Hm = self.hinge(Xf[:, self.feats.index("log_deg")], Xf[:, self.feats.index("lrec30")])
+                            wparts = {"E_phi": phi_w[fe], "E_qx": qx_w[fe]}
+                            for fam, (w0, ws, hc) in Wf.items():
+                                wparts[f"E_B0_{fam}"] = Xf @ w0
+                                wparts[f"E_soc_{fam}"] = Xf @ ws + Hm @ hc
                         if self.pf == "PF_CAP":
                             Xf = Xf.copy()
                             ild, ilr = self.feats.index("log_deg"), self.feats.index("lrec30")
@@ -758,6 +822,15 @@ class Grow:
                             v = v + self.hinge(Xf[:, self.feats.index("log_deg")], Xf[:, self.feats.index("lrec30")]) @ self.hw
                         if self.wx is not None:
                             v = v + self.succ.matrix(rows.cand_id.to_numpy(), self.ch.t.loc[rows.choice_id].to_numpy()) @ self.wx
+                        if wel_w is not None:  # v = V^d - ln pi; same probabilities as the draw below
+                            lens_ = np.array([len(J) for J in Js2])
+                            st_ = np.r_[0, np.cumsum(lens_)[:-1]]
+                            mx_ = np.maximum.reduceat(v, st_)
+                            e_ = np.exp(v - np.repeat(mx_, lens_))
+                            s_ = np.add.reduceat(e_, st_)
+                            p_ = e_ / np.repeat(s_, lens_)
+                            wst = {k: np.add.reduceat(p_ * x, st_) for k, x in wparts.items()}
+                            wst["H"] = mx_ + np.log(s_) - np.add.reduceat(p_ * (v + np.concatenate(lq2)), st_)
                         s = 0
                         for kk, (k, J) in enumerate(zip(ks2, Js2)):
                             e = s + len(J)
@@ -767,6 +840,8 @@ class Grow:
                             self.sim_par[k] = int(J[j])
                             out.append((k, int(J[j]), int(self.ch.parent.at[k]), len(J), float(imatch[s + j]),
                                         float(ipop5[s + j]), float(imat5[s + j])))
+                            if wel_w is not None:
+                                wel.append([float(wst[c_][kk]) for c_ in WEL_COLS])
                             if save_rows:
                                 saved.append(pd.DataFrame(
                                     {"choice_id": np.full(len(J), k, np.int32), "cand_id": J.astype(np.int32),
@@ -795,8 +870,11 @@ class Grow:
         if check_months is not None:
             return checks
         rows = pd.concat(saved, ignore_index=True) if saved else None
-        return pd.DataFrame(out, columns=["choice_id", "sim_parent", "real_parent", "n_cands", "chosen_match",
-                                          "chosen_ipop", "chosen_imatch"]), rows
+        res = pd.DataFrame(out, columns=["choice_id", "sim_parent", "real_parent", "n_cands", "chosen_match",
+                                         "chosen_ipop", "chosen_imatch"])
+        if wel_w is not None:
+            res[WEL_COLS] = np.array(wel, np.float64).reshape(len(res), len(WEL_COLS))
+        return res, rows
 
 
 def check(months):
@@ -816,13 +894,13 @@ def check(months):
     return T
 
 
-def simulate(net, seed, save_rows, until=None):
+def simulate(net, seed, save_rows, until=None, welfare=False):
     g = Grow()
-    od = MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_", "PW_", "PWQ_", "PWQ2_", "T_", "PFB_"))) else OUTD  # W_* full runs: OUTD
+    od = WELD if welfare else MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_", "PW_", "PWQ_", "PWQ2_", "T_", "PFB_"))) else OUTD  # W_* full runs: OUTD
     od.mkdir(parents=True, exist_ok=True)
     log(f"=== {net} seed {seed} until {until or 'end'}")
-    res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until)
-    tag = f"{net}__{until or 'full'}__{seed}" if od == MECHD else f"{net}_{seed}"
+    res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until, welfare=welfare)
+    tag = f"{net}__{until or 'full'}__{seed}" if od in (MECHD, WELD) else f"{net}_{seed}"
     res.to_parquet(od / f"{tag}.parquet", index=False)
     if rows is not None:
         rows.to_parquet(OUTD / f"{net}_{seed}_rows.parquet", index=False)
@@ -892,7 +970,7 @@ def recovery():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", nargs="*")
-    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS + PH_NETS + PW_NETS + PWQ_NETS + PWQ2_NETS + PFB_NETS)
+    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS + PH_NETS + PW_NETS + PWQ_NETS + PWQ2_NETS + PFB_NETS + WFE_NETS + TL_NETS)
     ap.add_argument("--ph-task", type=int, help="array id -> PH net id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--h5-task", type=int, help="array id -> H5 subset id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--until", help="stop after this month (YYYY-MM); output in grow/mech/")
@@ -902,6 +980,7 @@ if __name__ == "__main__":
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--task", type=int, help="array task id -> (net, seed): net = NETS[id // 5], seed = id % 5")
     ap.add_argument("--save-rows", action="store_true")
+    ap.add_argument("--welfare", action="store_true", help="record the closed-loop logsum parts -> grow/wel/")
     ap.add_argument("--collect", action="store_true")
     ap.add_argument("--recovery", action="store_true")
     a = ap.parse_args()
@@ -920,4 +999,5 @@ if __name__ == "__main__":
             a.net, a.seed = H5_NETS[a.h5_task // a.s5_nseeds], a.h5_task % a.s5_nseeds
         if a.s5_task is not None:
             a.net, a.seed = S5_NETS[a.s5_task // a.s5_nseeds], a.s5_task % a.s5_nseeds
-        simulate(a.net, a.seed, a.save_rows or (a.seed == 0 and a.net in ("SF", "QF", "EST") and not a.until), a.until)
+        simulate(a.net, a.seed, a.save_rows or (a.seed == 0 and a.net in ("SF", "QF", "EST") and not a.until), a.until,
+                 a.welfare)
