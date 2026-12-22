@@ -448,11 +448,9 @@ def part_twolever_summary(frac):
 CL_NETS = {"Q0": ("PW_F1_1.00", "TL_Q0_"), "Q2": ("PWQ_1.00", "TL_Q3_"), "Q3": ("PWQ_1.00", "TL_Q3_")}
 
 
-def part_closed_tilt():
-    """Tilt at today's dispersion in the closed loop (v2_grow.py --welfare-parts -> grow/wel_parts/), full horizon:
-    W(TL_r) - W(today) per seed under the paper's valuation (as v2_experience_eco.wel, credit 1, o_w = 0) and the
-    symmetric one, (c_e, rho) and surviving shares from v2x_est_1.0_full (as v2_experience_eco.part_collect)
-    -> v2x_welfare_closed_tilt."""
+def _closed_parts():
+    """Per network, seed and author group: the closed-loop welfare parts of grow/wel_parts/ (full horizon), checked
+    against the earlier --welfare runs, and W(row, tier, group, valuation) under the paper and symmetric valuation."""
     import glob
     import os
     import v2_mech as VM
@@ -498,6 +496,15 @@ def part_closed_tilt():
                 + e.r_old * (r[f"E_thr_{fam}"] + r[f"E_vis_{fam}"] + r[f"E_miss_{fam}"])
                 + e.a_old * r[f"E_inert_{fam}"] + e.c_e * r[f"E_soc_{fam}"] + e.rho * r.H)
 
+    return D, Sv, W
+
+
+def part_closed_tilt():
+    """Tilt at today's dispersion in the closed loop (v2_grow.py --welfare-parts -> grow/wel_parts/), full horizon:
+    W(TL_r) - W(today) per seed under the paper's valuation (as v2_experience_eco.wel, credit 1, o_w = 0) and the
+    symmetric one, (c_e, rho) and surviving shares from v2x_est_1.0_full (as v2_experience_eco.part_collect)
+    -> v2x_welfare_closed_tilt."""
+    D, Sv, W = _closed_parts()
     out = []
     seeds = sorted(D.index.get_level_values("seed").unique())
     for tier, (today, tl) in CL_NETS.items():
@@ -558,10 +565,68 @@ def part_closed_tilt():
     return O
 
 
+
+# closed-loop worlds and c scan under both valuations (2026-12-22); today and networks as v2_experience_eco
+CL_WORLDS = {"Q0": {"world 1": "W_POP", "world 3": "W_FIT"}, "Q2": {"world 1": "W1FE", "world 3": "W3Q2"},
+             "Q3": {"world 1": "W1FE", "world 3": "W3Q3"}}
+CL_SCAN = {"Q0": "PW_F1_", "Q2": "PWQ_", "Q3": "PWQ_"}
+
+
+def part_closed_worlds():
+    """Worlds 1 and 3 and the popularity-weight scan in the closed loop (grow/wel_parts/, full horizon): W(net) -
+    W(today) per seed under the paper and the symmetric valuation. The paper valuation must reproduce
+    v2x_eco_frontier (horizon full) -> v2x_welfare_closed_worlds."""
+    D, Sv, W = _closed_parts()
+    F = pd.read_csv(T / "v2x_eco_frontier.csv")
+    F = F[F.horizon == "full"]
+    nets = set(D.index.get_level_values("network"))
+    seeds = sorted(D.index.get_level_values("seed").unique())
+    out = []
+    for tier, (today, _) in CL_NETS.items():
+        todo = [(k, n, np.nan) for k, n in CL_WORLDS[tier].items()]
+        todo += [("scan", n, float(n[len(CL_SCAN[tier]):])) for n in sorted(nets) if n.startswith(CL_SCAN[tier])]
+        cells = {g: [g] for g in GROUPS} | {"population (type estimates)": VX.GN}
+        for cell, gs in cells.items():
+            if any((tier, g) not in Sv.index for g in gs):
+                continue
+            for kind, net, c in todo:
+                if net not in nets:
+                    continue
+                for val in ("paper", "symmetric"):
+                    dw = []
+                    for sd in seeds:
+                        if (net, sd, gs[0]) not in D.index or (today, sd, gs[0]) not in D.index:
+                            continue
+                        num = sum(D.loc[(net, sd, g)].choices * (W(D.loc[(net, sd, g)], tier, g, val)
+                                                                 - W(D.loc[(today, sd, g)], tier, g, val)) for g in gs)
+                        dw.append(num / sum(D.loc[(net, sd, g)].choices for g in gs))
+                    e0 = np.mean([D.loc[(today, s, "all")].eff_parents for s in seeds if (today, s, "all") in D.index])
+                    e1 = np.mean([D.loc[(net, s, "all")].eff_parents for s in seeds if (net, s, "all") in D.index])
+                    out.append(dict(tier=tier, cell=cell, kind=kind, network=net, c=c, valuation=val,
+                                    d_W=float(np.mean(dw)), d_W_sd=float(np.std(dw, ddof=1)) if len(dw) > 1 else np.nan,
+                                    n_seeds=len(dw), eff_parents=e1, d_log_eff=float(np.log(e1 / e0))))
+    O = pd.DataFrame(out)
+    # the paper valuation reproduces the saved closed-loop frontier (same markets, same estimates)
+    scen = {"all": "all authors", "population (type estimates)": "population (type estimates)"}
+    n_chk = 0
+    for _, o in O[(O.valuation == "paper") & O.cell.isin(scen)].iterrows():
+        f = F[(F.tier == o.tier) & (F.scenario == scen[o.cell]) & (F.network == o.network)]
+        if len(f) and o.n_seeds == 5:
+            assert abs(f.iloc[0].d_W_closed - o.d_W) < 1e-6, (o.tier, o.cell, o.network, f.iloc[0].d_W_closed, o.d_W)
+            n_chk += 1
+    print("paper valuation reproduces v2x_eco_frontier for", n_chk, "rows")
+    write(O, "v2x_welfare_closed_worlds", f"Closed-loop worlds and popularity-weight scan, paper vs symmetric valuation "
+          f"({O.n_seeds.max()} seeds, full horizon)", "d_W = W(network) - W(today), utils per decision, mean over seeds "
+          "(SD over seeds); today = PW_F1_1.00 (Q0) / PWQ_1.00 (Q2, Q3). Worlds: W_POP / W_FIT (Q0), W1FE / W3Q2 (Q2), "
+          "W1FE / W3Q3 (Q3); scan: PW_F1_c (Q0), PWQ_c (Q2, Q3). paper: = v2x_eco_frontier d_W_closed (asserted); "
+          "symmetric: fit (incl. FE) x f_old, visibility incl. the threshold x r_old, self-supply + habit x a_old, "
+          "popularity x c_e (v2x_est_1.0_full). Popularity grown in the loop valued at c_e (credit 1).")
+    return O
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--part", required=True, choices=["replay", "summary", "curve", "twolever", "twolever_summary",
-                                                      "closed_tilt"])
+                                                      "closed_tilt", "closed_worlds"])
     ap.add_argument("--fracs", type=float, nargs="+", default=[0.1])
     ap.add_argument("--frac", type=float, default=0.1)
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1])
@@ -577,5 +642,8 @@ if __name__ == "__main__":
         print(part_twolever_summary(a.frac).round(3).to_string(index=False))
     elif a.part == "closed_tilt":
         print(part_closed_tilt().round(3).to_string(index=False))
+    elif a.part == "closed_worlds":
+        O = part_closed_worlds()
+        print(O[O.cell == "all"].round(3).to_string(index=False))
     else:
         fig_summary(part_summary(a.frac), a.frac)
