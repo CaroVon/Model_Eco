@@ -19,8 +19,10 @@ v2x_welfare_twolever_1, v2x_welfare_closed_tilt, v2x_story_time_summary_1, p26_h
 Usage: PYTHONPATH=src python scripts/paper_welfare_section.py [--paper "paper/TODO-Foundation Model Race"]
 """
 import argparse
+import os
 import re
 import shutil
+from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
@@ -31,7 +33,7 @@ import pandas as pd  # noqa: E402
 from hfpa import paths  # noqa: E402
 
 T = paths.TABLES / "v2"
-FIG = paths.FIGURES / "v2"
+FIG = Path(os.environ.get("ACMEC_FIG", str(paths.FIGURES / "v2")))  # shared disk over quota (2026-12-23)
 INK, MUTED, GRID = "#1f1f1d", "#5c5b57", "#e6e6e6"
 PAPER_C, SYM_C, CL_C = "#2a78d6", "#eb6834", "#0f4a96"
 plt.rcParams.update({"font.size": 7, "axes.spines.top": False, "axes.spines.right": False, "pdf.fonttype": 42,
@@ -72,7 +74,22 @@ def load():
     CW = pd.read_csv(T / "v2x_welfare_closed_worlds.csv")
     assert (CW.n_seeds == 5).all()
     I["cw"] = CW.set_index(["tier", "cell", "network", "valuation"])
+    TY = pd.read_csv(T / "v2x_types_welfare.csv")  # author-type worlds and mixed compositions (v2_types_mix.py)
+    assert (TY.n_seeds == 5).all()
+    I["types"] = TY
     return I
+
+
+TYN = {"TF_NOV": "^", "TF_EXP": "D", "TF_ORG": "s"}
+
+
+def types_resid(I, tier, val):
+    """Type worlds and mixed compositions against the Q0-family scan (PW_F1_c) at the same log effective parents."""
+    g = I["types"]
+    g = g[(g.tier == tier) & (g.cell == "all") & (g.valuation == val)]
+    s = g[g.kind == "scan"].sort_values("d_log_eff")
+    o = g[g.kind != "scan"].set_index("network")
+    return o, o.d_W - np.interp(o.d_log_eff, s.d_log_eff, s.d_W), s
 
 
 def grid_curve(I):
@@ -220,6 +237,13 @@ def fig_scan(I, paper):
         for c in (0.0, 0.75, 1.0, 1.5):
             ax.annotate(f"$c$={c:g}", (x[c], S.d_W_closed[c]), xytext=(3, 4), textcoords="offset points",
                         fontsize=6, color=INK)
+        if tier == "Q0":  # who chooses: the type worlds and the real composition (Q0-family networks, as this scan)
+            for val, fill in (("paper", INK), ("symmetric", "white")):
+                o, _, _ = types_resid(I, tier, val)
+                for n, mk in list(TYN.items()) + [("MIX", "o")]:
+                    ax.plot(o.at[n, "eff_parents"], o.at[n, "d_W"], mk, ms=4.6 if mk != "o" else 4.2,
+                            mfc=(MUTED if fill == INK else "white") if n == "MIX" else fill, mec=INK, mew=0.7,
+                            zorder=6)
         ax.set_xscale("log")
         ax.set_title(f"({'def'[j]}) frontier, {tier}")
         ax.set_xlabel("effective parents (closed loop, log scale)")
@@ -576,6 +600,43 @@ def macros(I, paper):
     put("wlQuarters", f"{len(Q)}")
     put("wlQFirst", Q.group.iloc[0].split()[-1]), put("wlQLast", Q.group.iloc[-1].split()[-1])
     a = Q["d_W3_Q0"]; put("wlQThreeLo", one(-a.max())), put("wlQThreeHi", one(-a.min()))
+
+    # --- who chooses (2026-12-23): author-type worlds and compositions on the developer-vs-ecosystem curve
+    TY = I["types"]
+    ty = TY[TY.cell == "all"].set_index(["tier", "valuation", "network"])
+    nov, org, mix = [], [], []
+    above = []
+    for t in TIERS:
+        for v in ("paper", "symmetric"):
+            w = ty.loc[(t, v)]
+            # more organization-style choosing: more diverse and worse for developers, every tier and valuation
+            assert w.at["TF_NOV", "d_W"] > 0 > w.at["MIX", "d_W"] > w.at["TF_EXP", "d_W"] > w.at["TF_ORG", "d_W"], (t, v)
+            assert w.at["TF_NOV", "d_log_eff"] < 0 < w.at["MIX", "d_log_eff"] < w.at["TF_EXP", "d_log_eff"] < w.at["TF_ORG", "d_log_eff"]
+            nov.append(w.at["TF_NOV", "d_W"]), org.append(-w.at["TF_ORG", "d_W"]), mix.append(-w.at["MIX", "d_W"])
+            o, r, sc = types_resid(I, t, v)
+            if t == "Q0":
+                assert r.abs().max() < 0.07, (v, r)  # at Q0 every composition lies on the scan's curve
+            else:
+                assert (r[["TF_ORG", "MIX_N2O"]] > 0.1).all(), (t, v, r)  # organization-heavy: above the curve
+                above += list(r[["TF_ORG", "MIX_N2O"]])
+    put("wlTyNovLo", two(min(nov))), put("wlTyNovHi", two(max(nov)))
+    put("wlTyOrgLo", two(min(org))), put("wlTyOrgHi", two(max(org)))
+    put("wlTyMixLo", two(min(mix))), put("wlTyMixHi", two(max(mix)))
+    rq0 = max(types_resid(I, "Q0", v)[1].abs().max() for v in ("paper", "symmetric"))
+    put("wlTyResid", two(np.ceil(rq0 * 100) / 100))
+    put("wlTyAboveLo", two(min(above))), put("wlTyAboveHi", two(max(above)))
+    wo = ty.loc[("Q0", "paper", "TF_ORG")]
+    wk = ty.loc[("Q0", "paper", "PW_F1_0.75")]
+    assert abs(wo.d_W - wk.d_W) < 0.05 and abs(wo.d_log_eff - wk.d_log_eff) < 0.05
+    put("wlTyOrgW", two(-wo.d_W)), put("wlTyOrgNat", two(wo.d_log_eff))
+    put("wlTyKneeW", two(-wk.d_W)), put("wlTyKneeNat", two(wk.d_log_eff))
+    pp = TY[(TY.cell == "population (type estimates)") & (TY.tier == "Q2") & (TY.network == "TF_ORG")].set_index("valuation")
+    assert (pp.d_W > 0.1).all(), pp.d_W  # valued with each type's own c_e and rho, Q2 reverses
+    put("wlTyPopOrgPaper", two(pp.at["paper", "d_W"])), put("wlTyPopOrgSym", two(pp.at["symmetric", "d_W"]))
+    pq = TY[(TY.cell == "population (type estimates)") & (TY.network == "TF_ORG")].set_index(["tier", "valuation"]).d_W
+    assert pq.loc[("Q0", "paper")] < 0 and pq.loc[("Q0", "symmetric")] < 0 and pq.loc[("Q3", "symmetric")] > 0
+    put("wlTyPopOrgQZero", two(-pq.loc[("Q0", "paper")])), put("wlTyPopOrgQZeroSym", two(-pq.loc[("Q0", "symmetric")]))
+    put("wlTyPopOrgQThreeSym", two(pq.loc[("Q3", "symmetric")]))
 
     old = set()
     if paper is not None:

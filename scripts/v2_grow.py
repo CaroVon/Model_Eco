@@ -141,6 +141,15 @@ T_NETS = {"T_NOV": "novice individuals", "T_EXP": "experienced individuals", "T_
 # TF_*: the same with the full-sample type fits (approved full scale 2026-12-03; shape_fit_type_full.pkl, key frac 1.0)
 TF_NETS = {"TF_NOV": "novice individuals", "TF_EXP": "experienced individuals", "TF_ORG": "organizations"}
 NETS = NETS + list(T_NETS) + list(TF_NETS)
+# MIX_*: mixed-type closed loop (2026-12-22, approved): every simulated choice uses the full-sample type fit of its
+# author's type (shape_fit_type_full.pkl, as TF_*; author types as v2_mech.AT_GROUPS). MIX = real types. Composition
+# counterfactuals (from type, to type, share): a fixed random share of the first type's choices is made with the second
+# type's model. MIX_ALL<N|O> = every choice with one type's model (check: must reproduce TF_NOV / TF_ORG). The
+# relabelling has its own RNG (MIX_SEED), so the simulation stream is untouched.
+MIX_TYPES = ["novice individuals", "experienced individuals", "organizations"]
+MIX_NETS = {"MIX": None, "MIX_N2E50": (0, 1, 0.5), "MIX_N2E": (0, 1, 1.0), "MIX_N2O": (0, 2, 1.0),
+            "MIX_E2N": (1, 0, 1.0), "MIX_ALLN": ("all", 0), "MIX_ALLO": ("all", 2)}
+MIX_SEED = 2027
 # H5_<bits>: network-level Shapley under the hinge kernel (five-group subset fits with hinge popularity terms,
 # v2_mech.py --part h5_fits -> h5_fit.pkl)
 H5_NETS = ["H5_" + format(i, "05b") for i in range(32)]
@@ -344,6 +353,7 @@ class Grow:
         hf = CDIR / "v2_mech" / "h5_fit.pkl"
         self.h5 = pickle.load(open(hf, "rb")) if hf.exists() else None
         self.pf = None  # platform intervention name (PF nets)
+        self.mix = None  # (weights F x 3, hinge weights H x 3, type index per choice_id) of the MIX nets
         self.pfb = None  # (shift, d limit, age limit in days) of the PFB nets
         self.wm = None  # base match weights over self.feats (PF nets): chosen_match
         kf = CDIR / "v2_mech" / "kernel_fit.pkl"
@@ -359,6 +369,27 @@ class Grow:
         self.wx = None  # weights on the succession features (SUCC nets only)
         log(f"loaded in {time.time() - t0:.0f}s: {N:,} nodes, {len(E):,} edges, {len(ch):,} choices, "
             f"{self.sim_choice.sum():,} simulated first choices")
+
+    def mix_labels(self, net):
+        """Type index (MIX_TYPES) per choice_id for a MIX net: the author's type (v2_mech.AT_GROUPS), relabelled as
+        MIX_NETS[net] says with a fixed RNG of its own."""
+        AT_GROUPS = {"indiv_light": "novice individuals", "indiv_mid": "experienced individuals",
+                     "indiv_heavy": "experienced individuals", "org_other": "organizations",
+                     "org_redistributor": "organizations", "org_major": "organizations"}
+        AT = pd.read_parquet(paths.INTERIM / "v2_author_types.parquet").set_index("author_code").atype.map(AT_GROUPS)
+        ids = self.ch.choice_id.to_numpy()
+        g = AT.reindex(self.ch.author.to_numpy()).map({t: i for i, t in enumerate(MIX_TYPES)}).to_numpy()
+        assert not np.isnan(g[self.sim_choice[ids]]).any(), "simulated choice without an author type"
+        lab = np.full(int(ids.max()) + 1, -1, np.int64)
+        lab[ids] = np.nan_to_num(g, nan=0).astype(np.int64)
+        spec = MIX_NETS[net]
+        if spec is not None and spec[0] == "all":
+            lab[:] = spec[1]
+        elif spec is not None:
+            fr, to, share = spec
+            u = np.random.default_rng(MIX_SEED).random(len(lab))
+            lab[(lab == fr) & (u < share)] = to
+        return lab
 
     # ------------------------------------------------------------ utility of a network
     def utility(self, net):
@@ -416,6 +447,20 @@ class Grow:
             c = dict(zip(R["feats"], R["coef"]))
             w = np.array([c.get(f, 0.0) for f in self.feats])
             self.basis = (self.BASES["hinge"], np.array([c.get(x, 0.0) for x in self.HINGE]))
+            cb = dict(zip(self.kernel_fit["K_HINGE"]["feats"], self.kernel_fit["K_HINGE"]["coef"]))
+            im = [i for i, f in enumerate(self.feats) if f in GROUPS["match"]]
+            self.wm = np.zeros(len(self.feats))  # base match weights of the full model: chosen_match
+            self.wm[im] = [cb.get(self.feats[i], 0.0) for i in im]
+        elif net in MIX_NETS:
+            Rf = pickle.load(open(CDIR / "v2_mech" / "shape_fit_type_full.pkl", "rb"))
+            Ws, Hs = [], []
+            for tname in MIX_TYPES:
+                R = Rf[("type", tname, 1.0, 0)]
+                assert list(R["feats"]) == list(self.kernel_fit["K_HINGE"]["feats"])
+                c = dict(zip(R["feats"], R["coef"]))
+                Ws.append([c.get(f, 0.0) for f in self.feats])
+                Hs.append([c.get(x, 0.0) for x in self.HINGE])
+            self.mix = (np.array(Ws, np.float64).T, np.array(Hs, np.float64).T, self.mix_labels(net))
             cb = dict(zip(self.kernel_fit["K_HINGE"]["feats"], self.kernel_fit["K_HINGE"]["coef"]))
             im = [i for i, f in enumerate(self.feats) if f in GROUPS["match"]]
             self.wm = np.zeros(len(self.feats))  # base match weights of the full model: chosen_match
@@ -838,6 +883,12 @@ class Grow:
                             v = v + B @ self.basis[1]
                         if self.hw is not None:
                             v = v + self.hinge(Xf[:, self.feats.index("log_deg")], Xf[:, self.feats.index("lrec30")]) @ self.hw
+                        if self.mix is not None:  # each choice with its (relabelled) type's model
+                            Wm, Hw, lab = self.mix
+                            tix = np.repeat(lab[np.asarray(ks2)], [len(J) for J in Js2])
+                            Bh, _ = self.BASES["hinge"](Xf[:, self.feats.index("log_deg")], Xf[:, self.feats.index("lrec30")])
+                            V3 = Xf @ Wm + Bh @ Hw
+                            v = v + V3[np.arange(len(v)), tix]
                         if self.wx is not None:
                             v = v + self.succ.matrix(rows.cand_id.to_numpy(), self.ch.t.loc[rows.choice_id].to_numpy()) @ self.wx
                         if wel_w is not None:  # v = V^d - ln pi; same probabilities as the draw below
@@ -914,7 +965,7 @@ def check(months):
 
 def simulate(net, seed, save_rows, until=None, welfare=False, welfare_parts=False):
     g = Grow()
-    od = WELPD if welfare_parts else WELD if welfare else MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_", "PW_", "PWQ_", "PWQ2_", "T_", "PFB_"))) else OUTD  # W_* full runs: OUTD
+    od = WELPD if welfare_parts else WELD if welfare else MECHD if (until or net.startswith(("S5_", "H5_", "PH_", "R_", "NP_", "PW_", "PWQ_", "PWQ2_", "T_", "PFB_", "MIX"))) else OUTD  # W_* full runs: OUTD
     od.mkdir(parents=True, exist_ok=True)
     log(f"=== {net} seed {seed} until {until or 'end'}")
     res, rows = g.run(net=net, seed=seed, save_rows=save_rows, until=until, welfare=welfare, welfare_parts=welfare_parts)
@@ -988,7 +1039,7 @@ def recovery():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", nargs="*")
-    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS + PH_NETS + PW_NETS + PWQ_NETS + PWQ2_NETS + PFB_NETS + WFE_NETS + TL_NETS)
+    ap.add_argument("--net", choices=NETS + S5_NETS + H5_NETS + PH_NETS + PW_NETS + PWQ_NETS + PWQ2_NETS + PFB_NETS + WFE_NETS + TL_NETS + list(MIX_NETS))
     ap.add_argument("--ph-task", type=int, help="array id -> PH net id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--h5-task", type=int, help="array id -> H5 subset id // n, seed id % n (n = --s5-nseeds)")
     ap.add_argument("--until", help="stop after this month (YYYY-MM); output in grow/mech/")
